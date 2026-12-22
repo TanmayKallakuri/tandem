@@ -77,6 +77,8 @@
     <CustomAction Id="QuitBeforeRemoving" BinaryRef="Helper"
                   ExeCommand='--quit "[INSTALLFOLDER]." [UILevel]'
                   Execute="immediate" Return="ignore" />
+    <CustomAction Id="ForgetLogin" BinaryRef="Helper" ExeCommand="--forget-login"
+                  Execute="immediate" Return="ignore" />
     <CustomAction Id="RemoveDataAsk" BinaryRef="Helper" ExeCommand="--remove-data ask"
                   Execute="immediate" Return="ignore" />
     <CustomAction Id="RemoveDataYes" BinaryRef="Helper" ExeCommand="--remove-data yes"
@@ -87,7 +89,9 @@
     <InstallExecuteSequence>
       <Custom Action="QuitTandem" Before="InstallValidate" Condition='NOT REMOVE="ALL"' />
       <Custom Action="QuitBeforeRemoving" Before="InstallValidate" Condition='REMOVE="ALL"' />
-      <Custom Action="RemoveDataAsk" After="InstallFinalize"
+      <Custom Action="ForgetLogin" After="InstallFinalize"
+              Condition='REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE' />
+      <Custom Action="RemoveDataAsk" After="ForgetLogin"
               Condition='REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE AND NOT REMOVEDATA="1" AND UILevel&gt;=3' />
       <Custom Action="RemoveDataYes" After="RemoveDataAsk"
               Condition='REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE AND REMOVEDATA="1"' />

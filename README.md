@@ -122,13 +122,17 @@ the haiku to Claude.
 ## Speed
 
 Claude starts acting while it's still writing its answer, so a simple task takes a couple
-of seconds. Pick a speed in the composer or the tray menu:
+of seconds. You start with the fastest speed, and after a few commands tandem shows you the
+others:
 
 | | Model | Use it for |
 |---|---|---|
-| **Fastest** | Claude Haiku | Quick, well-defined chores |
-| **Default** | Claude Sonnet | Most things |
+| **Fastest** | Claude Haiku | Quick, clear jobs |
+| **Balanced** | Claude Sonnet | Jobs with several steps, or when Fastest gets something wrong |
 | **Careful** | Claude Opus | Unfamiliar apps, multi-step judgement calls |
+
+The slower ones also cost more. What you pick in the tray menu under **Speed** stays; what you
+pick in the composer holds until you quit.
 
 ## Set up
 
@@ -139,6 +143,9 @@ It brings its own Python and everything else, so you need Windows 11 (Intel or A
 the `.msi`: it installs for you only, without administrator rights, and opens the setup window.
 The file is **not code-signed**, so Windows may warn you about it, and Smart App Control, where
 it is on, blocks unsigned programs it doesn't recognise.
+
+tandem starts by itself only if you want that: turn on **Start when I log in to Windows** on the
+last page of the setup or in the tray menu.
 
 If tandem's files ever get damaged, open the `.msi` again: it puts them back and keeps your
 settings. Remove tandem under Installed apps; it asks whether to delete your settings, logs,
@@ -200,7 +207,7 @@ Try a run that changes nothing first:
 Optional, in `%APPDATA%\tandem\config.toml`. Every line can be left out:
 
 ```toml
-speed = "default"            # fastest | default | careful
+speed = "fastest"            # fastest | balanced | careful
 cursor_speed = "balanced"    # deliberate | balanced | fast
 hotkey = "ctrl+alt+space"
 approvals = "ask"            # "watch" goes ahead without waiting for your approval
@@ -255,8 +262,8 @@ file directly or open it from the tray menu.
 - **"Account limit reached."** New Claude Console accounts have low
   limits, which rise as you use them. tandem waits and goes on by itself. Yours are listed in the
   Console under [Rate limits](https://platform.claude.com/spending/rate-limits).
-- **It feels slow.** Claude needs about two seconds to think before each step. In the tray menu,
-  **Speed** has a faster choice. Without an NVIDIA GPU, listening adds about two more seconds after
+- **It feels slow.** Claude needs a second or two to think before each step. In the tray menu,
+  check that **Speed** is on **Fastest**. Without an NVIDIA GPU, listening adds about two more seconds after
   you speak; typing your request skips that.
 
 ## Licence

@@ -48,7 +48,7 @@ from tandem.onboarding import Changes, Hearing, KeyCheck, Mic, PlanState, PlanSt
 from tandem.ui import native, theme, wording
 from tandem.ui.setup_parts import Button, Choice, Glyph, Picker, Road, TaskRow, VoiceLine
 from tandem.voice.meter import LevelMeter
-from tandem.win import credentials
+from tandem.win import autostart, credentials
 
 log = logging.getLogger(__name__)
 
@@ -132,6 +132,9 @@ class SetupServices:
     hearing: Callable[[], Hearing] = onboarding.hearing
     model_ready: Callable[[Hearing], bool] = onboarding.speech_model_ready
     mark_done: Callable[[], None] = onboarding.mark_done
+    can_start_at_login: Callable[[], bool] = autostart.available
+    starts_at_login: Callable[[], bool] = autostart.enabled
+    start_at_login: Callable[[bool], bool] = autostart.set_enabled
     meter: Callable[[], LevelMeter] = field(default=LevelMeter)
 
 
@@ -580,6 +583,14 @@ class SetupWindow(QWidget):
                            "change the speed, when Claude asks you, or voice, or to open this "
                            "setup again.",
                            15, role="text_2"))
+        col.addSpacing(22)
+        self.at_login = Choice("Start tandem when I log in to Windows",
+                               "It waits in the tray. If you turned voice on, it listens from "
+                               "then on too.", COL)
+        self.at_login.clicked.connect(self._set_at_login)
+        col.addWidget(self.at_login)
+        self.at_login.setVisible(self._do.can_start_at_login())
+        self.at_login.setChecked(self._do.starts_at_login())
         col.addStretch(1)
         return page
 
@@ -1032,6 +1043,12 @@ class SetupWindow(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.show()
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, False)
+
+    def _set_at_login(self, on: bool) -> None:
+        self._say_problem("")
+        if not self._do.start_at_login(on):
+            self.at_login.setChecked(not on)
+            self._say_problem("Windows didn't let tandem change that.")
 
     # ------------------------------------------------------------------ plumbing
 

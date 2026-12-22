@@ -73,7 +73,7 @@ function Uninstall-Tandem {
 
     # Only what tandem itself writes: another program may use a folder with the same name.
     $data = @()
-    if ($env:APPDATA) { $data += @{ path = (Join-Path $env:APPDATA 'tandem'); what = 'your settings and saved preferences'; names = 'config.toml', 'config-*.tmp', 'preferences.md', 'setup.json' } }
+    if ($env:APPDATA) { $data += @{ path = (Join-Path $env:APPDATA 'tandem'); what = 'your settings and saved preferences'; names = 'config.toml', 'config-*.tmp', 'preferences.md', 'setup.json', 'tips.json' } }
     if ($env:LOCALAPPDATA) { $data += @{ path = (Join-Path $env:LOCALAPPDATA 'tandem'); what = 'activity and crash logs, and your Claude login if you logged in'; names = 'logs', 'workdir', 'login', 'tools' } }
     foreach ($d in $data) {
         $names = $d.names

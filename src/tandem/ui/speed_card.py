@@ -1,0 +1,118 @@
+"""A small window that says which speeds there are. It comes up once, after someone's first
+few commands, in the corner where the tray is, and never takes the keyboard."""
+
+from __future__ import annotations
+
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import (
+    QCloseEvent,
+    QGuiApplication,
+    QPainter,
+    QPaintEvent,
+    QPalette,
+    QShowEvent,
+)
+from PySide6.QtWidgets import QButtonGroup, QHBoxLayout, QVBoxLayout, QWidget
+
+from tandem.config import SPEED_NAMES
+from tandem.ui import native, theme
+from tandem.ui.setup_parts import Button, Choice
+from tandem.ui.setup_window import Text
+
+WIDTH, PAD, GAP = 420, 22, 16
+INNER = WIDTH - 2 * PAD
+SPEEDS = {
+    "fastest": "Claude Haiku. Quick, clear jobs, like opening things and typing.",
+    "default": "Claude Sonnet. Jobs with several steps. Slower, and costs more.",
+    "careful": "Claude Opus. Apps it doesn’t know and tricky decisions. The slowest, and "
+               "costs the most.",
+}
+
+
+class SpeedCard(QWidget):
+    picked = Signal(str)
+    closed = Signal()
+
+    def __init__(self, speed: str) -> None:
+        super().__init__(None, Qt.WindowType.Tool | Qt.WindowType.WindowStaysOnTopHint
+                         | Qt.WindowType.CustomizeWindowHint | Qt.WindowType.WindowTitleHint
+                         | Qt.WindowType.WindowCloseButtonHint)
+        self.setWindowTitle("tandem")
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self.setFixedWidth(WIDTH)
+        col = QVBoxLayout(self)
+        col.setContentsMargins(PAD, 14, PAD, 18)
+        col.setSpacing(0)
+        col.addWidget(Text("Claude has three speeds", 19, bold=True, display=True, width=INNER))
+        col.addSpacing(6)
+        col.addWidget(Text(f"You’re using {SPEED_NAMES[speed]}. If Claude gets a harder job "
+                           "wrong, try a slower one.", 14, role="text_2", width=INNER))
+        col.addSpacing(14)
+        self.group = QButtonGroup(self)
+        self.choices: dict[str, Choice] = {}
+        for key, name in SPEED_NAMES.items():
+            choice = self.choices[key] = Choice(name, SPEEDS[key], INNER)
+            choice.setChecked(key == speed)
+            choice.clicked.connect(lambda _=False, key=key: self.picked.emit(key))
+            self.group.addButton(choice)
+            col.addWidget(choice)
+            col.addSpacing(8)
+        col.addSpacing(6)
+        foot = QHBoxLayout()
+        foot.setSpacing(12)
+        foot.addWidget(Text("Change it any time: right-click tandem’s icon by the clock, then "
+                            "Speed.", 12, role="text_2", width=INNER - 96))
+        foot.addStretch(1)
+        self.done = Button("Done", primary=True)
+        self.done.clicked.connect(self.close)
+        foot.addWidget(self.done)
+        col.addLayout(foot)
+        app = QGuiApplication.instance()
+        if isinstance(app, QGuiApplication):
+            app.styleHints().colorSchemeChanged.connect(self._restyle)
+        self._restyle()
+
+    def show_speed(self, speed: str) -> None:
+        self.choices[speed].setChecked(True)
+
+    def present(self) -> None:
+        """Bottom right, just above the taskbar."""
+        self.adjustSize()
+        screen = QGuiApplication.primaryScreen()
+        if screen is not None:
+            area, frame = screen.availableGeometry(), 32  # its title bar
+            self.move(area.right() - self.width() - GAP,
+                      max(area.top(), area.bottom() - self.height() - frame - GAP))
+        self.show()
+        native.raise_topmost(int(self.winId()))
+
+    def _restyle(self, *_: object) -> None:
+        pal = theme.palette()
+        qp = self.palette()
+        qp.setColor(QPalette.ColorRole.Window, pal.paper)
+        self.setPalette(qp)
+        for text in self.findChildren(Text):
+            text.restyle()
+        self._tint()
+        self.update()
+
+    def _tint(self) -> None:
+        pal = theme.palette()
+        c, t = pal.paper, pal.text_2
+        native.tint_title_bar(int(self.winId()), (c.red(), c.green(), c.blue()),
+                              (t.red(), t.green(), t.blue()), dark=pal.dark)
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        p = QPainter(self)
+        p.fillRect(self.rect(), theme.palette().paper)
+        p.end()
+
+    def showEvent(self, event: QShowEvent) -> None:
+        super().showEvent(event)
+        self._tint()
+        if not native.capturable_requested():
+            native.exclude_from_capture(int(self.winId()))  # Claude never sees it
+
+    def closeEvent(self, event: QCloseEvent) -> None:
+        super().closeEvent(event)
+        self.closed.emit()

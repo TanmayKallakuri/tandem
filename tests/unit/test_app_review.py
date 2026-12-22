@@ -17,6 +17,7 @@ from tandem import fastlane
 from tandem.app import App
 from tandem.contracts import SessionState, Verdict
 from tandem.control import Control
+from tandem.tips import SpeedTip
 from tandem.voice.config import VoiceConfig
 from tandem.voice.intents import IntentKind, classify
 from tandem.watchdog import WatchLogic
@@ -61,6 +62,8 @@ def make_app(*, running=False) -> App:
     app._closing = False
     app.setup, app._retired, app._live = None, set(), True
     app._applying = app._settling = app.tray_server = None
+    app.speed_tip, app.speed_card, app._speeds_since = SpeedTip(), None, 0.0
+    app.on_task_done = None
     return app
 
 

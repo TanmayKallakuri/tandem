@@ -202,7 +202,7 @@ async def test_what_is_only_for_this_run_is_kept(rig):
     await apply(rig)
     cfg = rig.app.cfg
     assert (cfg.speed, cfg.hotkey, cfg.dry_run) == ("careful", "ctrl+alt+j", True)
-    assert rig.app.brain.cfg.speed == "default"  # or set_speed() would think it was done
+    assert rig.app.brain.cfg.speed == "fastest"  # or set_speed() would think it was done
 
 
 async def test_the_brain_learns_the_new_voice_settings_too(rig):

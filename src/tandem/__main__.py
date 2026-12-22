@@ -16,7 +16,7 @@ import time
 from dataclasses import replace
 
 from . import __version__
-from .config import ConfigError, data_dir, load
+from .config import SPEED_NAMES, ConfigError, data_dir, load
 
 
 def _doctor(with_claude: bool) -> int:
@@ -33,7 +33,8 @@ def _doctor(with_claude: bool) -> int:
 
     make_dpi_aware()
     cfg = load()
-    print(f"tandem {__version__} · speed {cfg.speed} ({cfg.model}, effort {cfg.effort})")
+    print(f"tandem {__version__} · speed {SPEED_NAMES[cfg.speed].lower()} "
+          f"({cfg.model}, effort {cfg.effort})")
     screen = MssScreen(max_edge=cfg.max_image_edge, jpeg_quality=cfg.jpeg_quality)
     mons = screen.monitors()
     line(bool(mons), "monitors",
@@ -238,10 +239,13 @@ def main(argv: list[str] | None = None) -> int:
                     help="log more, including what you say to tandem and what Claude writes")
     ap.add_argument("--voice", action="store_true",
                     help="start in voice conversation mode (always listening)")
+    ap.add_argument("--at-login", action="store_true",
+                    help="start quietly; Windows uses this when you let it start tandem")
     sub = ap.add_subparsers(dest="cmd")
     run = sub.add_parser("run", help="do one task now, then exit")
     run.add_argument("task")
-    run.add_argument("--speed", choices=("fastest", "default", "careful"))
+    run.add_argument("--speed", choices=("fastest", "balanced", "careful", "default"),
+                     help="how fast Claude works (default is the old name of balanced)")
     run.add_argument("--dry-run", action="store_true",
                      help="show what Claude would do without touching anything")
     run.add_argument("--stay", action="store_true", help="keep running after the task")
@@ -294,11 +298,11 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "run":
         if args.speed:
-            cfg = replace(cfg, speed=args.speed)
+            cfg = replace(cfg, speed="default" if args.speed == "balanced" else args.speed)
         if args.dry_run:
             cfg = replace(cfg, dry_run=True)
         return run_app(cfg, task=args.task, exit_when_done=not args.stay)
-    return run_app(cfg, setup=args.cmd == "setup")
+    return run_app(cfg, setup=args.cmd == "setup", greet=not args.at_login)
 
 
 if __name__ == "__main__":

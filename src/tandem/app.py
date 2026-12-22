@@ -27,9 +27,11 @@ from .capture import MssScreen
 from .config import (
     DEFAULT_HOTKEY,
     HOTKEY_FALLBACKS,
+    SPEED_NAMES,
     Approvals,
     Config,
     ConfigError,
+    Speed,
     config_dir,
     data_dir,
     load,
@@ -45,22 +47,25 @@ from .inputs import DryRunDriver, WinInputDriver
 from .inspect import UiaInspector
 from .login import Login, saved_login
 from .onboarding import Changes, is_done, save_settings
+from .tips import SpeedTip
 from .ui import wording
 from .ui.bridge import QtSurface
 from .ui.composer import Composer
 from .ui.reviewer import QtReviewer
 from .ui.setup_window import SetupWindow
+from .ui.speed_card import SpeedCard
 from .voice.intents import is_refusal
 from .voice.session import VoiceSession
 from .watchdog import InputWatchdog, hotkey_free
-from .win import clipboard, integrity
+from .win import autostart, clipboard, integrity
 from .win.credentials import load_api_key
 from .win.cursor import SystemCursorHider, reset_system_cursors
 from .win.single import HELLO, QUIT, SETUP, TrayServer, ask_running
 
 log = logging.getLogger(__name__)
 
-SPEEDS = ("fastest", "default", "careful")
+SPEEDS_AFTER_S = 2.5  # from the end of a task to the card about speeds: read the result first
+SPEEDS_SEEN_S = 8.0  # how long that card is up before it counts as seen
 
 # A spoken yes/no with no wake word, outside the follow-up window, only answers a review
 # that was put up this recently.
@@ -167,6 +172,9 @@ class App:
         self._retired: set[asyncio.Task[None]] = set()  # brains being closed after a switch
         self._live = False  # connected to Claude ahead of the first task, voice as set
         self.setup: SetupWindow | None = None
+        self.speed_tip = SpeedTip()
+        self.speed_card: SpeedCard | None = None
+        self._speeds_since = 0.0  # time.monotonic() when that card came up
         self._applying: asyncio.Task[str] | None = None  # settings being saved and switched to
         self._settling: asyncio.Task[None] | None = None  # what setup left when it closed
         self.tray_server: TrayServer | None = None  # only the tandem in the tray has one
@@ -402,10 +410,22 @@ class App:
     def set_approvals(self, approvals: Approvals) -> None:
         """From the tray. Holds at once, for a task that is running too, and from now on."""
         self._use_approvals(approvals)
+        self._save({("", "approvals"): approvals})
+
+    def set_speed(self, speed: Speed) -> None:
+        """From the tray or the card about speeds. Holds from the next task on."""
+        self.cfg = replace(self.cfg, speed=speed)
+        self.composer.set_speed(speed)
+        self.speed_tip.done()
+        if self.speed_card is not None:
+            self.speed_card.show_speed(speed)
+        self._save({("", "speed"): speed})
+
+    def _save(self, changes: Changes) -> None:
         try:
-            save_settings({("", "approvals"): approvals})
+            save_settings(changes)
         except (ConfigError, OSError) as exc:
-            log.warning("couldn't save the approvals setting: %s", exc)
+            log.warning("couldn't save a setting: %s", exc)
             if self.tray is not None:
                 self.tray.showMessage("tandem", "That holds until you quit: your settings "
                                       "file couldn't be changed.")
@@ -433,6 +453,40 @@ class App:
             return False
         result = mine.result()
         return result is not None and result.ok and not result.stopped
+
+    # ------------------------------------------------------------------ speeds
+
+    def _command_done(self) -> None:
+        """One more request is finished. After a few, say once that there are other speeds."""
+        if self.on_task_done is not None:  # "tandem run": a single task
+            return
+        self.speed_tip.count()
+        if self.speed_tip.due:
+            self.loop.call_later(SPEEDS_AFTER_S, self._show_speeds)
+
+    def _show_speeds(self) -> None:
+        if (not self.speed_tip.due or self.speed_card is not None or self._closing
+                or self.running or self._local_running or self._requesting
+                or self.setup is not None or self.composer.isVisible()):
+            return  # not now: the end of the next request tries again
+        card = self.speed_card = SpeedCard(self.cfg.speed)
+        card.picked.connect(self.set_speed)
+        card.closed.connect(self._speeds_closed)
+        card.present()
+        self._speeds_since = time.monotonic()
+
+    def _speeds_closed(self) -> None:
+        self.speed_tip.done()
+        self._drop_speeds()
+
+    def _drop_speeds(self) -> None:
+        """Out of the way of the next request. If they hardly saw it, it comes back once."""
+        if self.speed_card is not None:
+            card, self.speed_card = self.speed_card, None
+            if time.monotonic() - self._speeds_since >= SPEEDS_SEEN_S:
+                self.speed_tip.done()
+            card.hide()
+            card.deleteLater()
 
     # ------------------------------------------------------------------ events
 
@@ -486,6 +540,7 @@ class App:
             if asked != self._interrupts or self._closing:
                 return  # stopped while it was waiting its turn
             self._requesting, self._request_asked = True, asked
+            self._drop_speeds()
             self.watchdog.set_session_active(True)  # Esc works from here on
             try:
                 if self.running and await self._join_running(text, asked):
@@ -570,6 +625,8 @@ class App:
             self.surface.narrate(result.summary)
         if not mid_task and self.voice is not None and self.voice.running:
             self._wake()  # something was really done: a follow-up needs no wake word
+        if not mid_task and result.ok:
+            self._command_done()
         self._say(result.summary)
         return True
 
@@ -666,7 +723,11 @@ class App:
         try:
             await self.brain.set_speed(speed)
             self.cfg = self.brain.cfg
+            if speed != "fastest":
+                self.speed_tip.done()  # they know
             result = await self.brain.run_task(text)
+            if result is not None and not result.stopped:
+                self._command_done()
             if result is not None and result.text and not result.stopped:
                 self._say(result.text)
         except Exception as exc:
@@ -952,12 +1013,13 @@ class App:
         menu.addAction("Start a fresh conversation", self._fresh_conversation)
         speed_menu = menu.addMenu("Speed")
         group = QActionGroup(speed_menu)
-        for s in SPEEDS:
-            a = QAction(s.capitalize(), speed_menu, checkable=True)
-            a.setChecked(s == self.cfg.speed)
-            a.triggered.connect(lambda _=False, s=s: self._set_speed(s))
+        speeds: dict[Speed, QAction] = {}
+        for s in get_args(Speed):
+            a = QAction(SPEED_NAMES[s], speed_menu, checkable=True)
+            a.triggered.connect(lambda _=False, s=s: self.set_speed(s))
             group.addAction(a)
             speed_menu.addAction(a)
+            speeds[s] = a
         approvals_menu = menu.addMenu("Approvals")
         ways = QActionGroup(approvals_menu)
         way: dict[Approvals, QAction] = {}
@@ -978,6 +1040,10 @@ class App:
             backend.setText(f"Brain: {self.backend_note}")
             voice.setChecked(self.voice is not None and self.voice.running)
             way[self.cfg.approvals].setChecked(True)
+            speeds[self.cfg.speed].setChecked(True)
+            at_login.setChecked(autostart.enabled())
+        at_login = QAction("Start when I log in to Windows", menu, checkable=True)
+        at_login.triggered.connect(self._set_at_login)
         refresh()
         menu.aboutToShow.connect(refresh)
         dry = QAction("Dry run (show, don't touch)", menu, checkable=True)
@@ -988,6 +1054,8 @@ class App:
             menu.addAction("Restart as administrator",
                            lambda: self._restart_as_admin(app))
         menu.addSeparator()
+        if autostart.available():
+            menu.addAction(at_login)
         menu.addAction("Setup…", self.open_setup)
         menu.addAction("Open preferences file", lambda: _open(preferences_path(), create=True))
         menu.addAction("Open settings folder", lambda: _open(config_dir()))
@@ -1027,9 +1095,9 @@ class App:
             return
         self.loop.create_task(self.brain.new_conversation())
 
-    def _set_speed(self, speed: str) -> None:
-        self.cfg = replace(self.cfg, speed=speed)  # type: ignore[arg-type]
-        self.composer.set_speed(speed)
+    def _set_at_login(self, on: bool) -> None:
+        if not autostart.set_enabled(on) and self.tray is not None:
+            self.tray.showMessage("tandem", "Windows didn't let tandem change that.")
 
     def _set_dry_run(self, on: bool) -> None:
         self.executor.driver = self.dry_driver if on else self.real_driver
@@ -1153,7 +1221,7 @@ def _start_freeze_detector(loop: asyncio.AbstractEventLoop, *, limit_s: float = 
 
 
 def run_app(cfg: Config, *, task: str | None = None, exit_when_done: bool = False,
-            setup: bool = False) -> int:
+            setup: bool = False, greet: bool = True) -> int:
     import qasync
 
     from .win.dpi import make_dpi_aware
@@ -1191,7 +1259,7 @@ def run_app(cfg: Config, *, task: str | None = None, exit_when_done: bool = Fals
         QTimer.singleShot(0, lambda: app.start_task(task))
     elif setup:
         QTimer.singleShot(0, app.open_setup)
-    elif app.tray is not None:
+    elif greet and app.tray is not None:
         app.tray.showMessage("tandem", f"Press {app.cfg.hotkey} and tell Claude what to do.")
 
     with loop:

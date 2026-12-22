@@ -1,0 +1,200 @@
+"""Where everyone starts (the fastest speed), and telling them once that there are others."""
+
+import asyncio
+import json
+import os
+from dataclasses import replace
+from types import SimpleNamespace
+
+import pytest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtWidgets import QApplication
+
+from tandem import app as app_mod
+from tandem.brain import TaskResult
+from tandem.config import SPEED_NAMES, Config, ConfigError, config_dir, from_dict
+from tandem.tips import FILE, TELL_AFTER, SpeedTip
+from tandem.ui.composer import SPEEDS, Composer
+from tandem.ui.speed_card import SpeedCard
+
+from .test_app_review import make_app
+
+
+@pytest.fixture(scope="module", autouse=True)
+def qt():
+    return QApplication.instance() or QApplication([])
+
+
+def test_everyone_starts_with_haiku():
+    assert Config().speed == Composer().speed == "fastest"
+    assert Config().model == "claude-haiku-5-5"
+
+
+def test_a_chosen_speed_stays_and_has_two_names():
+    assert from_dict({"speed": "careful"}).speed == "careful"
+    assert from_dict({"speed": "default"}).speed == "default"
+    assert from_dict({"speed": "balanced"}).speed == "default"
+    with pytest.raises(ConfigError):
+        from_dict({"speed": "warp"})
+    assert dict(SPEEDS) == SPEED_NAMES and SPEED_NAMES["default"] == "Balanced"
+
+
+# ============================================================================ the counter
+
+
+def test_the_counter_survives_a_restart_and_keeps_only_a_number():
+    for _ in range(TELL_AFTER):
+        tip = SpeedTip()
+        assert not tip.due
+        tip.count()
+    assert SpeedTip().due
+    assert json.loads((config_dir() / FILE).read_text()) == {
+        "commands": TELL_AFTER, "speeds_told": False}
+    SpeedTip().done()
+    tip = SpeedTip()
+    tip.count()
+    assert not tip.due and tip.commands == TELL_AFTER
+
+
+@pytest.mark.parametrize("text", ["", "[]", '{"commands": null, "speeds_told": 0}', "\x00"])
+def test_a_damaged_counter_starts_over(text):
+    config_dir().mkdir(parents=True)
+    (config_dir() / FILE).write_text(text)
+    assert SpeedTip().commands == 0
+
+
+def test_a_counter_that_cannot_be_saved_still_counts(monkeypatch):
+    config_dir().parent.mkdir(parents=True)
+    config_dir().write_text("a file where the folder should be")
+    tip = SpeedTip()
+    for _ in range(TELL_AFTER):
+        tip.count()
+    assert tip.due
+
+
+# ============================================================================ the app
+
+
+@pytest.fixture
+def rig(monkeypatch):
+    app = make_app()
+    app.cfg, app.tray, app._steering, app._key, app.hooks_ok = Config(), None, False, "k", True
+    app.composer = SimpleNamespace(isVisible=lambda: False, set_speed=lambda s: None)
+    app.surface.clear_annotations = lambda: None
+    rig = SimpleNamespace(app=app, saved=[], result=TaskResult(True, "Done"))
+
+    async def set_speed(speed):
+        app.brain.cfg = replace(app.brain.cfg, speed=speed)
+
+    async def run_task(text):
+        if isinstance(rig.result, Exception):
+            raise rig.result
+        return rig.result
+
+    app.brain = SimpleNamespace(cfg=app.cfg, set_speed=set_speed, run_task=run_task)
+    monkeypatch.setattr(app_mod, "save_settings", rig.saved.append)
+    monkeypatch.setattr(app_mod, "SPEEDS_AFTER_S", 0.0)
+    yield rig
+    if app.speed_card is not None:
+        app.speed_card.hide()
+
+
+async def ask(rig, times=1, speed=None):
+    rig.app.loop = asyncio.get_running_loop()
+    for _ in range(times):
+        await rig.app._submit("do something", speed)
+        await rig.app.task
+        await asyncio.sleep(0.02)
+
+
+async def test_after_a_few_commands_the_speeds_are_shown_once(rig):
+    await ask(rig, TELL_AFTER - 1)
+    assert rig.app.speed_card is None
+    await ask(rig)
+    card = rig.app.speed_card
+    assert card.isVisible() and card.choices["fastest"].isChecked()
+    card.choices["default"].click()
+    assert rig.app.cfg.speed == "default" and rig.saved == [{("", "speed"): "default"}]
+    assert card.isVisible()  # until they are done with it
+    card.done.click()
+    assert rig.app.speed_card is None
+    await ask(rig, 2)
+    assert rig.app.speed_card is None and SpeedTip().told
+
+
+async def test_the_card_makes_way_for_the_next_command_and_comes_back_if_unseen(rig):
+    await ask(rig, TELL_AFTER)
+    first = rig.app.speed_card
+    await ask(rig)
+    assert not first.isVisible() and rig.app.speed_card not in (None, first)
+    rig.app._speeds_since -= app_mod.SPEEDS_SEEN_S  # up long enough to have been read
+    await ask(rig)
+    assert rig.app.speed_card is None and rig.app.speed_tip.told
+
+
+@pytest.mark.parametrize("busy", ["running", "setup", "composer", "closing"])
+async def test_the_card_waits_for_a_quiet_moment(rig, busy):
+    rig.app.loop = asyncio.get_running_loop()
+    rig.app.speed_tip.commands = TELL_AFTER
+    if busy == "running":
+        rig.app.task = SimpleNamespace(done=lambda: False)
+    elif busy == "setup":
+        rig.app.setup = object()
+    elif busy == "composer":
+        rig.app.composer.isVisible = lambda: True
+    else:
+        rig.app._closing = True
+    rig.app._show_speeds()
+    assert rig.app.speed_card is None and rig.app.speed_tip.due
+
+
+async def test_whoever_picks_another_speed_is_not_told(rig):
+    await ask(rig, 1, "careful")
+    assert rig.app.speed_tip.told
+    await ask(rig, TELL_AFTER)
+    assert rig.app.speed_card is None
+
+
+@pytest.mark.parametrize("result", [TaskResult(False, "Stopped", stopped=True), None,
+                                    RuntimeError("no network")])
+async def test_only_finished_commands_count(rig, result):
+    rig.app.surface.set_state = lambda *a: None
+    rig.result = result
+    await ask(rig)
+    assert rig.app.speed_tip.commands == 0
+
+
+async def test_a_single_task_from_the_command_line_does_not_count(rig):
+    rig.app.on_task_done = lambda result: None
+    await ask(rig)
+    assert rig.app.speed_tip.commands == 0
+
+
+@pytest.mark.parametrize(("ok", "mid_task", "counts"), [
+    (True, False, 1), (False, False, 0), (True, True, 0)])
+async def test_instant_commands_count_too(rig, ok, mid_task, counts):
+    async def handle(text, **_):
+        return SimpleNamespace(handled=True, ok=ok, summary="Opened", elapsed_ms=1.0)
+
+    rig.app.fast_lane = SimpleNamespace(try_handle=handle)
+    assert await rig.app._try_fast("open Spotify", mid_task=mid_task)
+    assert rig.app.speed_tip.commands == counts
+
+
+async def test_a_speed_that_cannot_be_saved_still_holds(rig, monkeypatch):
+    def fail(changes):
+        raise PermissionError
+
+    said = []
+    monkeypatch.setattr(app_mod, "save_settings", fail)
+    rig.app.tray = SimpleNamespace(showMessage=lambda title, text: said.append(text))
+    rig.app.set_speed("careful")
+    assert rig.app.cfg.speed == "careful" and "until you quit" in said[0]
+
+
+def test_the_card_follows_the_tray():
+    card = SpeedCard("fastest")
+    card.show_speed("careful")
+    assert [k for k, c in card.choices.items() if c.isChecked()] == ["careful"]

@@ -37,6 +37,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QFrame, QPlainTextEdit, QWidget
 
+from tandem.config import SPEED_NAMES
 from tandem.contracts import Rect
 from tandem.ui import native, theme
 from tandem.ui.dpi import ScreenMap, map_for_point, map_for_rect, qscreen_for, qt_screen_maps
@@ -44,9 +45,7 @@ from tandem.ui.paint import soft_shadow, tandem_mark
 
 log = logging.getLogger(__name__)
 
-SPEEDS: tuple[tuple[str, str], ...] = (
-    ("fastest", "Fastest"), ("default", "Default"), ("careful", "Careful"),
-)
+SPEEDS: tuple[tuple[str, str], ...] = tuple(SPEED_NAMES.items())
 PLACEHOLDER = "What should Claude do?"
 HISTORY_KEEP = 20
 HISTORY_SHOW = 5
@@ -122,7 +121,7 @@ class Composer(QWidget):
     dismissed = Signal()
     geometry_changed = Signal()  # shown, hidden or resized: protected rects need a refresh
 
-    def __init__(self, *, speed: str = "default", history: list[str] | None = None,
+    def __init__(self, *, speed: str = "fastest", history: list[str] | None = None,
                  history_path: Path | None = None, exclude_from_capture: bool = True) -> None:
         super().__init__(None, Qt.WindowType.FramelessWindowHint
                          | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.Tool
@@ -138,7 +137,7 @@ class Composer(QWidget):
         self.capture_excluded = False
         self._history_path = history_path
         self._history = history if history is not None else history_load(history_path)
-        self._speed = speed if speed in dict(SPEEDS) else "default"
+        self._speed = speed if speed in dict(SPEEDS) else "fastest"
         self._history_open = False
         self._history_sel = 0
         self._hover_speed: str | None = None

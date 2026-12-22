@@ -103,6 +103,7 @@ class PC:
         self.done = 0
         self.mics = [Mic("Windows default (Array)", ""), Mic("Headset", "Headset")]
         self.mic_opens, self.level = True, 0.0
+        self.installed, self.at_login, self.windows_agrees = True, False, True
 
     async def apply_setup(self, changes):
         self.applied.append(changes)
@@ -140,6 +141,11 @@ class PC:
     def mark_done(self):
         self.done += 1
 
+    def start_at_login(self, on):
+        if self.windows_agrees:
+            self.at_login = on
+        return self.windows_agrees
+
     async def open(self, page=WELCOME, saved=None):
         self.window = w = sw.SetupWindow(self, saved or Config(), sw.SetupServices(
             plan=lambda: self.plan, check_key=self.check_key, key_stored=lambda: self.stored,
@@ -147,7 +153,9 @@ class PC:
             logged_in=lambda: self.logged_in, login=self.login,
             check_login=self.check_login, log_out=self.log_out,
             hearing=lambda: Hearing.CPU,
-            model_ready=lambda _h: False, mark_done=self.mark_done, meter=lambda: Meter(self)))
+            model_ready=lambda _h: False, mark_done=self.mark_done, meter=lambda: Meter(self),
+            can_start_at_login=lambda: self.installed, starts_at_login=lambda: self.at_login,
+            start_at_login=self.start_at_login))
         await w._look_around()
         await idle(w)
         w._show_page(page)
@@ -746,3 +754,30 @@ async def test_two_quick_clicks_save_once():
     w.go_next()
     await idle(w)
     assert len(pc.applied) == 1 and w.page == TRY
+
+
+# ============================================================================ at login
+
+
+async def test_the_last_page_offers_to_start_at_login():
+    pc = PC()
+    w = await pc.open(DONE)
+    assert shown(w.at_login) and not w.at_login.isChecked()  # only if they say so
+    w.at_login.click()
+    assert pc.at_login and w.at_login.isChecked()
+    w.at_login.click()
+    assert not pc.at_login and not w.at_login.isChecked()
+
+
+async def test_windows_can_refuse_to_start_tandem_at_login():
+    pc = PC()
+    pc.windows_agrees = False
+    w = await pc.open(DONE)
+    w.at_login.click()
+    assert not w.at_login.isChecked() and "didn't let" in w.problem.text()
+
+
+async def test_only_the_installed_app_can_start_at_login():
+    pc = PC()
+    pc.installed = False
+    assert not shown((await pc.open(DONE)).at_login)

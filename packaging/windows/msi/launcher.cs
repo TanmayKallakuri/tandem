@@ -12,6 +12,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Windows.Forms;
+using Microsoft.Win32;
 
 internal static class Launcher
 {
@@ -59,6 +60,8 @@ internal static class Launcher
             bool ask = args.Length < 2 || args[1] != "yes";
             return RemoveData(ask, args.Length > 2 ? args[2] : KeyTarget);
         }
+        if (first == "--forget-login")
+            return ForgetLogin();
         return Start(home, args);
     }
 
@@ -301,6 +304,22 @@ internal static class Launcher
         return 0;
     }
 
+    // "Start when I log in to Windows" (src/tandem/win/autostart.py).
+    private static int ForgetLogin()
+    {
+        const string windows = @"Software\Microsoft\Windows\CurrentVersion\";
+        try
+        {
+            foreach (string key in new[] { windows + "Run", windows + @"Explorer\StartupApproved\Run" })
+                using (RegistryKey k = Registry.CurrentUser.OpenSubKey(key, true))
+                    if (k != null)
+                        k.DeleteValue("tandem-app", false);
+        }
+        catch (System.Security.SecurityException) { return 1; }
+        catch (UnauthorizedAccessException) { return 1; }
+        return 0;
+    }
+
     // The same rules as uninstall.ps1: only what tandem itself writes, and only if asked for.
     private static int RemoveData(bool ask, string keyTarget)
     {
@@ -313,7 +332,7 @@ internal static class Launcher
         {
             string dir = Path.Combine(roaming, "tandem");
             int before = files.Count;
-            Add(files, dir, "config.toml", "config-*.tmp", "preferences.md", "setup.json");
+            Add(files, dir, "config.toml", "config-*.tmp", "preferences.md", "setup.json", "tips.json");
             folders.Add(dir);
             if (files.Count > before)
                 what.AppendLine("  • your settings and saved preferences");

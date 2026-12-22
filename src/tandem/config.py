@@ -15,12 +15,16 @@ Backend = Literal["auto", "cli", "api"]
 CursorSpeed = Literal["deliberate", "balanced", "fast"]
 Approvals = Literal["ask", "watch"]
 
-# Model speed tiers: (model id, effort). Haiku for raw speed, Sonnet as the everyday
-# driver, Opus when the task needs judgement more than pace.
+# Model speed tiers: (model id, effort). Haiku is where everyone starts: most requests are
+# short. Sonnet for jobs with more to them, Opus when judgement matters more than pace.
 MODELS: dict[str, tuple[str, str]] = {
     "fastest": ("claude-haiku-5-5", "low"),
     "default": ("claude-sonnet-5-5", "low"),
     "careful": ("claude-opus-5-5", "medium"),
+}
+# What people see. The middle one used to be where everyone started, hence its setting.
+SPEED_NAMES: dict[str, str] = {
+    "fastest": "Fastest", "default": "Balanced", "careful": "Careful",
 }
 
 DEFAULT_HOTKEY = "ctrl+alt+space"
@@ -97,7 +101,7 @@ class GuardianConfig:
 
 @dataclass(frozen=True)
 class Config:
-    speed: Speed = "default"
+    speed: Speed = "fastest"
     cursor_speed: CursorSpeed = "balanced"
     hotkey: str = DEFAULT_HOTKEY
     monitor: int = 0  # 0 = the monitor holding the foreground window when a task starts
@@ -175,6 +179,8 @@ def from_dict(data: dict[str, Any]) -> Config:
         raise ConfigError(f"unknown config keys: {sorted(unknown)}")
     guardian_raw = data.pop("guardian", None)
     voice_raw = data.pop("voice", None)
+    if data.get("speed") == "balanced":  # its name in the menus
+        data["speed"] = "default"
     cfg = Config(**data)
     if voice_raw is not None:
         vknown = {f.name for f in fields(VoiceConfig)}
