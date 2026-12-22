@@ -27,11 +27,11 @@ instead. The tray menu shows which one you got.
     pasting terminal commands and using the Run dialog wait until you approve. Sending a chat
     message, submitting a form or deleting something runs after a few seconds unless you stop
     it.
-  - **Go ahead, I'm watching.** Nothing waits for your approval. Ordinary steps, sending
-    included, just happen. Before the ones that would have needed your approval you see a
-    card for a few seconds, and then they happen too unless you stop them: touch the mouse,
-    press a key such as Esc, or say "stop" or "no". If you're speaking when the time runs out, Claude
-    holds on for a few seconds more to hear you out.
+  - **Go ahead, I'm watching.** Nothing waits for your approval. Ordinary steps just happen,
+    and so does sending, emails included. Before a payment, a permanent delete or a command
+    you see a card for a few seconds, and then it happens too unless you stop it: touch the
+    mouse, press a key such as Esc, or say "stop" or "no". If you're speaking when the time
+    runs out, Claude holds on for a few seconds more to hear you out.
 
   The card always says what is really there, such as the button's own name, and then what
   Claude says about it.
