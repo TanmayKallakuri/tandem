@@ -299,7 +299,7 @@ def unpack(msi: Path, to: Path) -> Path:
     return found[0].parent
 
 
-def scan(image: Path, work: Path, words: dict[str, str], ci: bool) -> list[str]:
+def scan(app: Path, msi: Path, work: Path, words: dict[str, str], ci: bool) -> list[str]:
     """What must not be published, looked for in every file, the .pyc files and the .msi itself.
 
     Other people's files come unchanged from checksummed downloads and may name whom they like,
@@ -318,17 +318,19 @@ def scan(image: Path, work: Path, words: dict[str, str], ci: bool) -> list[str]:
         "email address": r"[a-z0-9._%+\-]+@[a-z0-9\-]+(\.[a-z0-9\-]+)*\.[a-z]{2,}",
     }
     compiled = {k: re.compile(v, re.IGNORECASE) for k, v in ours.items()}
-    names = files_of(image)
+    names = files_of(app)
     own = {n for n in names if re.search(
-        r"\.msi$|(^|/)(tandem\.exe|tandem_start[^/]*|licences/README\.txt)$"
+        r"(^|/)(tandem\.exe|tandem_start[^/]*|licences/README\.txt)$"
         r"|site-packages/(tandem|tandem-[^/]*|av)/", n)}
     # The .msi and files.txt list every file: other people's file names are no finding there.
     theirs = sorted({part for n in set(names) - own for part in n.split("/")
                      if any(compiled[w].search(part) for w in words)}, key=len, reverse=True)
     found = []
-    for name in names:
-        listing = name.endswith((".msi", "/files.txt"))
-        body = (image / name).read_bytes()
+    # The .msi as published, not the copy msiexec unpacked: that one gets this user's name in it.
+    # Its database is readable as it is; the files in it are compressed, and checked unpacked.
+    for name, path in [*((n, app / n) for n in names), (msi.name, msi)]:
+        listing = path == msi or name == "files.txt"
+        body = path.read_bytes()
         texts = [name, body.decode("utf-8", errors="replace"),
                  body.decode("utf-16-le", errors="replace"),
                  body[1:].decode("utf-16-le", errors="replace")]
@@ -338,6 +340,8 @@ def scan(image: Path, work: Path, words: dict[str, str], ci: bool) -> list[str]:
         for label, pattern in compiled.items():
             if name not in own and not listing and label not in builder:
                 continue
+            if path == msi and label == "email address":
+                continue  # compressed bytes look like one now and then
             if any(pattern.search(t) for t in texts):
                 found.append(f"{name}: {label}")
     return found
@@ -382,7 +386,7 @@ def main() -> int:
         app = unpack(msi, image)
         if files_of(app) != files_of(stage):
             raise SystemExit("The .msi does not hold the files that were put in.")
-        if problems := scan(image, work, words, args.no_private_words):
+        if problems := scan(app, msi, work, words, args.no_private_words):
             print("Not written. These must not be published:", *problems, sep="\n  ")
             return 1
         data = msi.read_bytes()
