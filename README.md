@@ -260,8 +260,8 @@ file directly or open it from the tray menu.
 - **No credit left.** Add some in the Claude Console under
   [Billing](https://platform.claude.com/spending/billing).
 - **"Account limit reached."** New Claude Console accounts have low
-  limits, which rise as you use them. tandem waits and goes on by itself. Yours are listed in the
-  Console under [Rate limits](https://platform.claude.com/spending/rate-limits).
+  limits, which rise as you use them. If the wait is a minute or less, tandem waits and goes on by
+  itself; otherwise it says when to try again. Yours are listed in the Console under [Rate limits](https://platform.claude.com/spending/rate-limits).
 - **It feels slow.** Claude needs a second or two to think before each step. In the tray menu,
   check that **Speed** is on **Fastest**. Without an NVIDIA GPU, listening adds about two more seconds after
   you speak; typing your request skips that.
