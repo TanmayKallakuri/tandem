@@ -47,8 +47,7 @@ internal static class Launcher
             return Missing(home).Count == 0 ? 0 : 1;
         if (first == "--quit" && args.Length > 1)
         {
-            Quit(Path.GetFullPath(args[1]));
-            return 0;
+            return Quit(Path.GetFullPath(args[1]), args.Length > 2 ? args[2] : "");
         }
         if (first == "--remove-data")
         {
@@ -229,23 +228,36 @@ internal static class Launcher
             catch (InvalidOperationException) { }
     }
 
-    private static void Quit(string home)
+    // Nonzero stops the installer, which is only right when tandem really can't be closed.
+    private static int Quit(string home, string uiLevel)
     {
         // The watching tandem.exe first: it would report the app it watches as having failed.
         Kill(Running(home, "tandem"));
-        List<Process> apps = Running(home, "pythonw", "python");
-        if (apps.Count > 0)
+        // Restarted as administrator, it can be neither seen into nor asked.
+        IntPtr ask = OpenEvent(0x0002, false, @"Local\tandem-tray-quit");
+        if (ask == IntPtr.Zero && Marshal.GetLastWin32Error() == 5)
         {
-            IntPtr ask = OpenEvent(0x0002, false, @"Local\tandem-tray-quit");
-            if (ask != IntPtr.Zero)
+            if (uiLevel != "2")  // 2: a silent install, which shows nothing
+                MessageBox.Show(
+                    "tandem is running as administrator. Right-click its icon next to the clock, " +
+                    "choose Quit, then start this again.", "tandem", MessageBoxButtons.OK,
+                    MessageBoxIcon.Information, MessageBoxDefaultButton.Button1,
+                    (MessageBoxOptions)0x40000);  // topmost
+            return 1;
+        }
+        List<Process> apps = Running(home, "pythonw", "python");
+        if (ask != IntPtr.Zero)
+        {
+            if (apps.Count > 0)  // only then: another copy of tandem keeps running
             {
                 SetEvent(ask);
-                CloseHandle(ask);
                 for (int i = 0; i < 100 && Running(home, "pythonw", "python").Count > 0; i++)
                     Thread.Sleep(100);
             }
+            CloseHandle(ask);
         }
         Kill(Running(home, "pythonw", "python", "ant"));
+        return 0;
     }
 
     // The same rules as uninstall.ps1: only what tandem itself writes, and only if asked for.

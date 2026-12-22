@@ -300,36 +300,45 @@ def unpack(msi: Path, to: Path) -> Path:
 
 
 def scan(image: Path, work: Path, words: dict[str, str], ci: bool) -> list[str]:
-    """What must not be published, looked for in every file, the .pyc files and the .msi itself."""
-    home = str(Path.home())
+    """What must not be published, looked for in every file, the .pyc files and the .msi itself.
+
+    Other people's files come unchanged from checksummed downloads and may name whom they like,
+    so there only traces of the building PC are looked for. What we wrote or built gets all."""
     builder = {
-        **words,
         "build folder": re.escape(str(work)),
         "repository folder": re.escape(str(REPO)),
     }
     if not ci:  # a build server's own name is all over other people's compiled files
-        builder |= {"home folder": re.escape(home), "user name": re.escape(getpass.getuser())}
-    ours = builder | {
+        builder |= {"home folder": re.escape(str(Path.home())),
+                    "user name": re.escape(getpass.getuser())}
+    ours = builder | words | {
         "user name": re.escape(getpass.getuser()),
         "home path": r"[a-z]:[\\/]+users[\\/]",
         "API key": r"sk-ant-[a-z0-9_\-]{8,}",
         "email address": r"[a-z0-9._%+\-]+@[a-z0-9\-]+(\.[a-z0-9\-]+)*\.[a-z]{2,}",
     }
     compiled = {k: re.compile(v, re.IGNORECASE) for k, v in ours.items()}
+    names = files_of(image)
+    own = {n for n in names if re.search(
+        r"\.msi$|(^|/)(tandem\.exe|tandem_start[^/]*|licences/README\.txt)$"
+        r"|site-packages/(tandem|tandem-[^/]*|av)/", n)}
+    # The .msi and files.txt list every file: other people's file names are no finding there.
+    theirs = sorted({part for n in set(names) - own for part in n.split("/")
+                     if any(compiled[w].search(part) for w in words)}, key=len, reverse=True)
     found = []
-    for name in files_of(image):
-        # Ours: what we wrote or built. The rest comes unchanged from checksummed downloads,
-        # whose authors' addresses and build paths are theirs to publish.
-        own = name.endswith(".msi") or bool(re.search(
-            r"(^|/)(tandem\.exe|files\.txt|tandem_start[^/]*|licences/README\.txt)$"
-            r"|site-packages/(tandem|tandem-[^/]*|av)/", name))
+    for name in names:
+        listing = name.endswith((".msi", "/files.txt"))
         body = (image / name).read_bytes()
         texts = [name, body.decode("utf-8", errors="replace"),
-                 body.decode("utf-16-le", errors="replace")]
-        if len(body) % 2 == 0:
-            texts.append(body[1:-1].decode("utf-16-le", errors="replace"))
+                 body.decode("utf-16-le", errors="replace"),
+                 body[1:].decode("utf-16-le", errors="replace")]
+        if listing:
+            for part in theirs:
+                texts = [t.replace(part, " ") for t in texts]
         for label, pattern in compiled.items():
-            if (own or label in builder) and any(pattern.search(t) for t in texts):
+            if name not in own and not listing and label not in builder:
+                continue
+            if any(pattern.search(t) for t in texts):
                 found.append(f"{name}: {label}")
     return found
 

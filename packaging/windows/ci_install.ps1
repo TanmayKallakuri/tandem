@@ -101,7 +101,7 @@ function Assert-SetupWindow($name, $why) {
 # ------------------------------------------------------------------ install (the lower version)
 Invoke-Msi 'install-old' '/i', "`"$OldMsi`"", '/passive'
 Assert-SetupWindow '1-after-install' 'installing'
-$entry = Get-Entry
+$entry = @@(Get-Entry)
 Check ($entry.Count -eq 1 -and $entry[0].Publisher -eq 'Tanmay Kallakuri' -and $entry[0].DisplayVersion -eq '0.0.9' -and $entry[0].DisplayIcon) 'listed in Installed apps with name, version, publisher and icon'
 Check (Test-Path -LiteralPath $menu) 'Start menu entry'
 $running = Get-Tandem
@@ -124,7 +124,7 @@ Set-PersonalFiles
 $before = (Get-Tandem).Id
 Invoke-Msi 'upgrade' '/i', "`"$Msi`"", '/passive'
 Check (-not (Get-Process -Id $before -ErrorAction SilentlyContinue)) 'the running tandem was closed first'
-$entry = Get-Entry
+$entry = @@(Get-Entry)
 Check ($entry.Count -eq 1 -and $entry[0].DisplayVersion -ne '0.0.9') 'the upgrade replaced the old version'
 Check (Test-PersonalFiles) 'the upgrade kept settings, sign-in and key'
 Assert-SetupWindow '3-after-upgrade' 'an upgrade before setup was finished'
@@ -171,7 +171,7 @@ Move-Item -LiteralPath "$Msi.away" $Msi
 
 # ------------------------------------------------------------------ remove, keeping personal files
 Set-PersonalFiles
-$code = (Get-Entry)[0].PSChildName
+$code = @(Get-Entry)[0].PSChildName
 $run = Start-Process msiexec.exe -ArgumentList '/x', $code, '/passive', '/l*v', "`"$Out\remove-keep.log`"" -PassThru
 $null = $run.Handle
 Check (Wait-Window 'Remove tandem' 300) 'removing asks about personal files'
@@ -182,7 +182,7 @@ Save-Screen '8-remove-question'
 Check (Wait-Until { [Win]::Find('Remove tandem') -eq [IntPtr]::Zero } 30) 'the question closes'
 Check ($run.WaitForExit(300000) -and $run.ExitCode -eq 0) 'removal finishes'
 Check (-not (Test-Path -LiteralPath $app)) "nothing is left in the program folder"
-Check (-not (Test-Path -LiteralPath $menu) -and (Get-Entry).Count -eq 0) 'Start menu and Installed apps entries are gone'
+Check (-not (Test-Path -LiteralPath $menu) -and @(Get-Entry).Count -eq 0) 'Start menu and Installed apps entries are gone'
 Check ((Get-Tandem).Count -eq 0) 'nothing is still running'
 Check (Test-PersonalFiles) 'by default settings, sign-in and key are kept'
 
@@ -195,7 +195,7 @@ Check ((Get-Tandem).Count -eq 0) 'a silent install does not start tandem'
 Start-Process -FilePath $menu
 Assert-SetupWindow '9-fresh-install-first-start' 'a first start of this version'
 Set-PersonalFiles
-Invoke-Msi 'remove-all' '/x', (Get-Entry)[0].PSChildName, '/qn', 'REMOVEDATA=1'
+Invoke-Msi 'remove-all' '/x', @(Get-Entry)[0].PSChildName, '/qn', 'REMOVEDATA=1'
 Check (-not (Test-Path -LiteralPath $app)) 'removed again'
 Check (-not (Test-Path "$settings\config.toml") -and -not (Test-Path $logs) -and -not (Test-Path $login) -and -not (Test-Path $tools) -and -not (Test-Key)) 'REMOVEDATA=1 deletes settings, logs, login and key'
 Check (Test-Path "$settings\not-tandems.txt") 'files tandem did not make stay'

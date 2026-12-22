@@ -61,8 +61,8 @@
     <!-- A copy of tandem.exe kept inside the package: it works while the files are changing. -->
     <Binary Id="Helper" SourceFile="$(var.Stage)\tandem.exe" />
     <!-- "[INSTALLFOLDER]." because a backslash right before the quote would escape it. -->
-    <CustomAction Id="QuitTandem" BinaryRef="Helper" ExeCommand='--quit "[INSTALLFOLDER]."'
-                  Execute="immediate" Return="ignore" />
+    <CustomAction Id="QuitTandem" BinaryRef="Helper" ExeCommand='--quit "[INSTALLFOLDER]." [UILevel]'
+                  Execute="immediate" Return="check" />
     <CustomAction Id="RemoveDataAsk" BinaryRef="Helper" ExeCommand="--remove-data ask"
                   Execute="immediate" Return="ignore" />
     <CustomAction Id="RemoveDataYes" BinaryRef="Helper" ExeCommand="--remove-data yes"
