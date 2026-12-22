@@ -587,22 +587,21 @@ def test_losing_a_sentence_seen_to_be_for_claude_says_so_as_such():
     assert h.utts == [] and h.notices == ["behind_wake"]
 
 
-def captured(seconds, number):
-    audio = np.zeros(int(seconds * 16000), dtype=np.float32)
-    return _Captured(audio, 0.0, 0, 0.0, number)
+def test_what_was_said_first_is_handled_first():
+    """A "stop" that overtook the request before it would stop nothing."""
+    h = cpu_harness(texts=["open notepad and write a long letter", "stop", "never mind"])
+    for number, seconds in ((1, 6.0), (2, 1.0), (3, 1.0)):
+        audio = np.zeros(int(seconds * 16000), dtype=np.float32)
+        h.s._stt_q.put(_Captured(audio, 0.0, 0, 0.0, number))
+    h.s._stt_q.put(None)
+    h.s._stt_loop(h.s._stt_q)
+    assert h.utts == ["open notepad and write a long letter", "stop", "never mind"]
 
 
-def test_behind_a_short_one_goes_first_and_the_oldest_long_talk_is_given_up():
+def test_while_loading_the_pill_does_not_say_it_listens():
     h = cpu_harness()
-    h.s._pending = 4
-    waiting = [captured(6, 1), captured(6, 2), captured(6, 3), captured(1.2, 4)]
-    assert h.s._take_next(waiting).number == 4
-    assert [i.number for i in waiting] == [2, 3]
-    assert h.s._pending == 3 and h.notices == ["behind"]
-
-
-def test_on_a_gpu_sentences_stay_in_turn():
-    h = cpu_harness()
-    h.stt.device = "cuda"
-    waiting = [captured(6, 1), captured(6, 2), captured(6, 3), captured(1.2, 4)]
-    assert [h.s._take_next(waiting).number for _ in range(4)] == [1, 2, 3, 4]
+    starts = []
+    h.s._on_speech_start = lambda: starts.append(1)
+    h.stt.ready = False
+    speak_frames(h, 10)
+    assert h.notices == ["loading"] and starts == []

@@ -888,7 +888,7 @@ class App:
     def _show_listening(self, text: str = "") -> None:
         """Pop the pill up as "Listening" (woken, or speaking in the follow-up window) and
         let it fade if nothing follows."""
-        if self.running:
+        if self.running or self._local_running:
             self.surface.narrate(text or "Listening…")
             return
         with contextlib.suppress(ValueError):
@@ -901,7 +901,7 @@ class App:
         def fade() -> None:
             shown = getattr(self.qt_surface, "_state", SessionState.LISTENING)
             if (token == self._listening_token and not self.running
-                    and shown is SessionState.LISTENING):
+                    and not self._local_running and shown is SessionState.LISTENING):
                 self.surface.set_state(SessionState.IDLE)
         self.loop.call_later(timeout, fade)
 
@@ -912,8 +912,8 @@ class App:
             self._show_listening("Listening…")
 
     def on_voice_notice(self, kind: str) -> None:
-        if self._closing:
-            return
+        if self._closing or self.control.paused or self.qt_reviewer.pending:
+            return  # the pill has something more important to say
         now = time.monotonic()
         every = {"loading": LOADING_EVERY_S, "behind": BEHIND_EVERY_S}.get(kind, 0.0)
         if kind == "behind" and self._awake:

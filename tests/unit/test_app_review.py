@@ -664,6 +664,7 @@ def test_no_task_starts_once_quitting():
 def test_voice_notices_do_not_keep_popping_up(monkeypatch):
     app = make_app()
     app._notice_shown = {}
+    app.qt_reviewer = SimpleNamespace(pending=False)
     shown, now = [], [1000.0]
     app._show_listening = lambda text="": shown.append(text)
     monkeypatch.setattr(app_mod.time, "monotonic", lambda: now[0])
@@ -680,3 +681,17 @@ def test_voice_notices_do_not_keep_popping_up(monkeypatch):
     assert notice("behind_wake", 1) and notice("wake") and notice("wake")
     app._awake_until = now[0] + 30
     assert notice("behind", 1)
+    app.qt_reviewer.pending = True  # a card is up: leave it alone
+    assert not notice("wake") and not notice("behind", 1)
+    app.qt_reviewer.pending = False
+    assert notice("wake")
+    app.control.begin_task()
+    app.control.takeover("esc")
+    assert app.control.paused and not notice("wake")
+
+
+async def test_listening_does_not_end_a_local_action():
+    app = make_app()
+    app.loop, app._local_running = asyncio.get_running_loop(), True
+    app._show_listening("Listening…")  # its fade would decline a card that is up
+    assert app.surface.states == [] and app.surface.notes == ["Listening…"]

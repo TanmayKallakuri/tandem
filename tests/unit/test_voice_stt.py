@@ -214,3 +214,25 @@ def test_early_look_never_waits_and_is_cpu_only():
     gpu = Transcriber(device="cuda", model_factory=lambda *_: FakeModel("x"), warm_up=False)
     gpu.start()
     assert gpu.wait_ready(2) and gpu.peek(audio) == ""
+
+
+def test_an_early_look_that_only_echoes_the_prompt_is_nothing():
+    t = Transcriber(device="cpu", model_factory=lambda *_: FakeModel(PROMPT), vocabulary=PROMPT)
+    t.start()
+    assert t.wait_ready(2) and t.peek(np.zeros(32000, dtype=np.float32)) == ""
+
+
+@pytest.mark.parametrize(("device", "frames"), [("cpu", 1500), ("cuda", 3000)])
+def test_only_the_processor_gets_the_shorter_window(monkeypatch, device, frames):
+    faster_whisper = pytest.importorskip("faster_whisper")
+
+    class Model:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def encode(self, features):
+            return features.shape[-1]
+
+    monkeypatch.setattr(faster_whisper, "WhisperModel", Model)
+    model = stt._default_factory("small.en", device, "int8")
+    assert model.encode(np.zeros((80, 3000), dtype=np.float32)) == frames

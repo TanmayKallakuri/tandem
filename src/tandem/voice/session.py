@@ -38,8 +38,6 @@ MAX_UTTERANCE_AGE_S = 8.0  # older than this when its turn comes: not "just said
 MAX_DELIVERY_AGE_S = 15.0  # ...and once transcribed (a slow CPU needs a few seconds)
 MAX_STT_FAILURES = 3  # this many transcriptions failing in a row turns voice off
 EARLY_LOOK_MS = 1200  # this far into a sentence, look whether it starts "Hey Claude"
-SHORT_S = 2.5  # audio this short may be "stop" or "no": it doesn't queue behind long talk
-MAX_WAITING_LONG = 2  # longer sentences waiting; beyond this the oldest is given up
 
 StreamFactory = Callable[[int | None, Callable[[np.ndarray], None]], Any]
 
@@ -50,10 +48,6 @@ class _Captured(NamedTuple):
     generation: int  # which start() captured it
     ended_at: float  # clock() when they finished
     number: int = 0  # counts sentences, to match an early look to its sentence
-
-    @property
-    def long(self) -> bool:
-        return len(self.audio) > SHORT_S * SAMPLE_RATE
 
 
 class _Early(NamedTuple):
@@ -325,9 +319,10 @@ class VoiceSession:
                 self._speech_t = now - self.cfg.start_ms / 1000.0
                 self._number += 1
                 self._refresh_state()
-                if not getattr(self._transcriber, "ready", True):
+                if getattr(self._transcriber, "ready", True):
+                    self._safe(self._on_speech_start)
+                else:  # these words will be dropped: nobody is listening yet
                     self._notice("loading")
-                self._safe(self._on_speech_start)
             elif ev.kind == "utterance" and ev.audio is not None:
                 with self._lock:
                     self._in_speech = False
@@ -378,35 +373,14 @@ class VoiceSession:
         if self._on_cpu():
             self._notice("behind_wake" if woken else "behind")
 
-    def _take_next(self, waiting: list[_Captured | _Early]) -> _Captured | _Early:
-        """The one to transcribe now. In turn, except on a CPU that has fallen behind: a
-        short one (it may be "stop") goes first and the oldest long talk is given up."""
-        if len(waiting) > 1 and self._on_cpu() and any(isinstance(i, _Captured) for i in waiting):
-            waiting[:] = [i for i in waiting if not isinstance(i, _Early)]
-            long = [i for i in waiting if isinstance(i, _Captured) and i.long
-                    and i.number != self._woken]
-            for old in long[:-MAX_WAITING_LONG]:
-                del waiting[next(i for i, item in enumerate(waiting) if item is old)]
-                with self._lock:
-                    self._pending = max(0, self._pending - 1)
-                self._missed("too much waiting")
-            for i, item in enumerate(waiting):
-                if isinstance(item, _Captured) and not item.long:
-                    return waiting.pop(i)
-        return waiting.pop(0)
-
     def _stt_loop(self, stt_q: queue.Queue[_Captured | _Early | None]) -> None:
         # stt_q is this start()'s own queue: once it is replaced, this worker is done.
-        waiting: list[_Captured | _Early] = []
+        # Always in the order they were said: a "stop" that overtook the request before it
+        # would find nothing to stop, and the request would start after it.
         while True:
-            arrived = [] if waiting else [stt_q.get()]
-            while not stt_q.empty():
-                with contextlib.suppress(queue.Empty):
-                    arrived.append(stt_q.get_nowait())
-            if any(i is None for i in arrived) or not self._running or stt_q is not self._stt_q:
+            item = stt_q.get()
+            if item is None or not self._running or stt_q is not self._stt_q:
                 return
-            waiting += [i for i in arrived if i is not None]
-            item = self._take_next(waiting)
             if isinstance(item, _Early):
                 self._handle_early(item)
                 continue

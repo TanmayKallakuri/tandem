@@ -230,7 +230,7 @@ class Transcriber:
             self._model.window_s = CPU_WINDOW_S
             self._run_lock.release()
         log.debug("stt early: %r", text)
-        return text
+        return "" if self._prompt and is_prompt_echo(text, self._prompt) else text
 
     def _run(self, audio: np.ndarray, **options: Any) -> str:
         if self.device == "cpu":
