@@ -61,6 +61,7 @@ STATUS_W, STATUS_H = 480.0, 56.0
 REVIEW_W = 500.0
 EDGE_GAP = 0.0  # card distance from the work-area edge beyond MARGIN
 MORPH_S = 0.20
+YES_AFTER_S = 0.5  # a new "yes" button ignores clicks this long: they were meant for what was there
 APPEAR_S = 0.18
 BATON_S = 0.22
 AUTO_HIDE_S = 7.0
@@ -163,6 +164,8 @@ class Pill(QWidget):
         self._baton_t0 = 0.0
 
         self._buttons: list[_Button] = []
+        self._buttons_t0 = 0.0  # when these buttons appeared
+        self._buttons_card: object = None  # and the card they belong to
         self._hover: str | None = None
         self._pressed: str | None = None
         self._card_hovered = False
@@ -426,7 +429,12 @@ class Pill(QWidget):
             self._morph_t0 = time.monotonic()
             self._content_t0 = self._morph_t0
             self.geometry_changed.emit()
-        self._buttons = self._layout_buttons()
+        buttons = self._layout_buttons()
+        if ([b.id for b in buttons] != [b.id for b in self._buttons]
+                or self._buttons_card is not self._card):
+            self._buttons_t0 = time.monotonic()
+            self._buttons_card = self._card
+        self._buttons = buttons
         self._kick()
         self.update()
 
@@ -437,7 +445,8 @@ class Pill(QWidget):
             specs = [("secondary", self._card.secondary, "quiet", ""),
                      ("primary", self._card.primary, "primary", "")]
         elif self._state is SessionState.PAUSED:
-            specs = [("stop", "Stop", "quiet", "stop"), ("resume", "Resume", "primary", "")]
+            # Stop keeps its place at the right: reaching for it is what paused the task.
+            specs = [("resume", "Resume", "primary", ""), ("stop", "Stop", "quiet", "stop")]
         elif wording.is_terminal(self._state):
             specs = [("close", "Close", "quiet", "")]
         elif self._state is not SessionState.IDLE:
@@ -552,6 +561,9 @@ class Pill(QWidget):
     def mousePressEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
             b = self._button_at(event.position())
+            if (b is not None and b.kind == "primary"
+                    and time.monotonic() - self._buttons_t0 < YES_AFTER_S):
+                b = None
             self._pressed = b.id if b else None
             self.update()
 

@@ -563,9 +563,73 @@ def test_pill_buttons_follow_state(qapp) -> None:  # type: ignore[no-untyped-def
     pill.set_state(SessionState.ACTING)
     assert ids() == ["stop"]
     pill.set_state(SessionState.PAUSED)
-    assert ids() == ["stop", "resume"]
+    assert ids() == ["resume", "stop"]
     pill.set_state(SessionState.DONE)
     assert ids() == ["close"]
+    pill.set_state(SessionState.IDLE)
+    pill.close()
+
+
+def _click(pill, button_id: str) -> None:  # type: ignore[no-untyped-def]
+    """A real press and release in the middle of a button."""
+    from PySide6.QtCore import QEvent, Qt
+    from PySide6.QtGui import QMouseEvent
+
+    rect = next(b.rect for b in pill._buttons if b.id == button_id)
+    at = pill.card_rect(target=True).topLeft() + rect.center()
+    left, none = Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton
+    plain = Qt.KeyboardModifier.NoModifier
+    pill.mousePressEvent(QMouseEvent(QEvent.Type.MouseButtonPress, at, at, left, left, plain))
+    pill.mouseReleaseEvent(QMouseEvent(QEvent.Type.MouseButtonRelease, at, at, left, none, plain))
+
+
+def test_stop_stays_put_when_reaching_for_it_pauses_the_task(qapp) -> None:  # type: ignore[no-untyped-def]
+    pill = _pill(qapp)
+    stop = lambda: next(b.rect for b in pill._buttons if b.id == "stop")  # noqa: E731
+    pill.set_state(SessionState.ACTING)
+    before = stop()
+    pill.set_state(SessionState.PAUSED)  # the mouse moved towards Stop: that is a takeover
+    assert stop() == before
+    pill.set_state(SessionState.IDLE)
+    pill.close()
+
+
+def test_a_click_meant_for_stop_never_says_yes(qapp) -> None:  # type: ignore[no-untyped-def]
+    pill = _pill(qapp)
+    got: list[str] = []
+    pill.decided.connect(got.append)
+    pill.resume_clicked.connect(lambda: got.append("resume"))
+    pill.stop_clicked.connect(lambda: got.append("stop"))
+    pill.set_state(SessionState.ACTING)
+    pill.show_review(wording.review_card(Review(Verdict.APPROVE, "pays $40"), "click Pay"), None)
+    _click(pill, "primary")  # the card opened under a click that was already on its way
+    assert got == []
+    _click(pill, "secondary")  # saying no is never held up
+    assert got == ["secondary"]
+    pill.set_state(SessionState.IDLE)
+
+    pill.set_state(SessionState.ACTING)
+    pill.set_state(SessionState.PAUSED)
+    _click(pill, "resume")
+    assert got == ["secondary"]
+    _click(pill, "stop")
+    assert got == ["secondary", "stop"]
+    pill._buttons_t0 -= 1  # a second later both answer
+    _click(pill, "resume")
+    assert got == ["secondary", "stop", "resume"]
+    pill.set_state(SessionState.IDLE)
+    pill.close()
+
+
+def test_a_yes_button_works_after_a_moment_and_redraws_dont_reset_it(qapp) -> None:  # type: ignore[no-untyped-def]
+    pill = _pill(qapp)
+    got: list[str] = []
+    pill.decided.connect(got.append)
+    pill.show_review(wording.review_card(Review(Verdict.APPROVE, "pays $40"), "click Pay"), None)
+    pill._buttons_t0 -= 1
+    pill._relayout()  # same buttons, so the wait doesn't start again
+    _click(pill, "primary")
+    assert got == ["primary"]
     pill.set_state(SessionState.IDLE)
     pill.close()
 
