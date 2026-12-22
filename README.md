@@ -131,6 +131,19 @@ of seconds. Pick a speed in the composer or the tray menu:
 
 ## Set up
 
+### With the installer (.msi)
+
+It brings its own Python and everything else, so you need Windows 11 (Intel or AMD), about
+400 MB of disk space and a [Claude Console](https://platform.claude.com) account. Double-click
+the `.msi`: it installs for you only, without administrator rights, and opens the setup window.
+The file is **not code-signed**, so Windows may warn you about it, and Smart App Control, where
+it is on, blocks unsigned programs altogether. Remove it under Installed apps; it asks whether
+to delete your settings, logs, login and API key too.
+
+It is built with `py -3.13 packaging/windows/build_msi.py`, which needs the .NET SDK.
+
+### From the source
+
 You need Windows 11, Python 3.13 ([3.13.17](https://www.python.org/downloads/release/python-31317/)
 is the last one with a Windows installer) and a [Claude Console](https://platform.claude.com)
 account, from which you pay Anthropic for what tandem uses. A Claude subscription doesn't cover

@@ -269,24 +269,10 @@ internal static class Launcher
         {
             string dir = Path.Combine(local, "tandem");
             int before = files.Count;
-            Add(files, dir, "logs", "workdir");
-            if (files.Count > before)
-                what.AppendLine("  • activity and crash logs");
-            string login = Path.Combine(dir, "login");
-            before = files.Count;
-            foreach (string sub in new[] { "configs", "credentials", "" })
-            {
-                string at = Path.Combine(login, sub);
-                Add(files, at, "*.lock", "*.tmp");
-                if (sub == "")
-                    Add(files, at, "active_config");
-                else
-                    Add(files, at, "tandem.json");
-                folders.Add(at);
-            }
-            if (files.Count > before)
-                what.AppendLine("  • your sign-in for tandem");
+            Add(files, dir, "logs", "workdir", "login", "tools");  // tools: what tandem downloaded
             folders.Add(dir);
+            if (files.Count > before)
+                what.AppendLine("  • activity and crash logs, and your Claude login if you logged in");
         }
         IntPtr credential;
         bool hasKey = CredRead(keyTarget, 1, 0, out credential);

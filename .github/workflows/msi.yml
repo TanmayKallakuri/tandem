@@ -1,0 +1,93 @@
+# Builds the .msi and tries it on a fresh Windows machine: install, first start, upgrade, repair,
+# removal. Screenshots, logs and the .msi are attached to the run.
+name: msi
+on:
+  push:
+    branches: [msi]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  msi:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+          architecture: x64
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: "10.0.x"
+
+      # The list of private words is not in Git, so a build machine can't check for them.
+      - name: Build
+        run: |
+          py -3.13 packaging/windows/build_msi.py --no-private-words
+          if ($LASTEXITCODE) { exit 1 }
+          py -3.13 packaging/windows/build_msi.py --no-private-words --version 0.0.9 --out packaging/windows/dist/old
+          if ($LASTEXITCODE) { exit 1 }
+
+      - name: Get the small speech model, to prove it runs
+        run: |
+          py -3.13 -m pip install --quiet huggingface_hub
+          py -3.13 -c "from huggingface_hub import snapshot_download as s; s('Systran/faster-whisper-small.en')"
+
+      - name: Check the unpacked .msi
+        run: |
+          .\packaging\windows\check_msi.ps1
+
+      - name: Hide this machine's Python and Visual C++ runtime
+        run: |
+          $hidden = @()
+          $places = @("$env:RUNNER_TOOL_CACHE\Python", "$env:LOCALAPPDATA\Programs\Python", "C:\Windows\py.exe", "C:\Windows\pyw.exe")
+          $places += Get-ChildItem C:\ -Directory -Filter 'Python*' | ForEach-Object FullName
+          $places += Get-ChildItem C:\Windows\System32 -File | Where-Object { $_.Name -match '^(msvcp140|vcruntime140|concrt140|vcomp140)(_[a-z0-9_]+)?\.dll$' -and $_.Name -notmatch 'clr' } | ForEach-Object FullName
+          foreach ($path in $places) {
+            if (-not (Test-Path -LiteralPath $path)) { continue }
+            if ($path -like 'C:\Windows\*') {
+              takeown /f $path | Out-Null
+              icacls $path /grant "*S-1-5-32-544:F" | Out-Null
+            }
+            try { Rename-Item -LiteralPath $path "$(Split-Path $path -Leaf).hidden"; $hidden += $path; "hidden: $path" }
+            catch { "could not hide: $path" }
+          }
+          $hidden | Set-Content "$env:RUNNER_TEMP\hidden.txt"
+
+      - name: Install, start, upgrade, repair, remove
+        run: |
+          $dist = "$PWD\packaging\windows\dist"
+          $new = (Get-ChildItem "$dist\*.msi").FullName
+          $old = (Get-ChildItem "$dist\old\*.msi").FullName
+          .\packaging\windows\ci_install.ps1 -Msi $new -OldMsi $old -Out "$env:RUNNER_TEMP\results"
+
+      - name: Put the machine back
+        if: always()
+        run: |
+          Get-Content "$env:RUNNER_TEMP\hidden.txt" -ErrorAction SilentlyContinue | ForEach-Object {
+            Rename-Item -LiteralPath "$_.hidden" (Split-Path $_ -Leaf) -ErrorAction SilentlyContinue
+          }
+
+      - name: Collect tandem's logs
+        if: always()
+        run: |
+          Copy-Item "$env:LOCALAPPDATA\tandem\logs" "$env:RUNNER_TEMP\results\tandem-logs" -Recurse -ErrorAction SilentlyContinue
+          exit 0
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: results
+          path: ${{ runner.temp }}/results
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: tandem-msi
+          path: |
+            packaging/windows/dist/*.msi
+            packaging/windows/dist/msi.json
+            packaging/windows/dist/msi-files.txt
