@@ -96,6 +96,7 @@ RETRY_DELAYS_S = (0.5, 1.5)
 # better than giving up half-way, as long as someone watching would still wait too.
 LIMIT_WAIT_S = 60.0  # at most this long in all for one request
 LIMIT_DEFAULT_WAIT_S = 5.0  # when the reply doesn't say how long
+NOTED_S = 3.0  # the countdown leaves the answer to their words up this long
 SPEND_CAP = "enforced_spend_limit_reached"  # a 429 that lasts until next month
 STATIC_CACHE_TTL = "1h"  # tools + system rarely change; a task gap can exceed 5 minutes
 SERIAL_TOOLS = frozenset({"screenshot", "act", "wait_for_user", "remember"})
@@ -953,6 +954,7 @@ class ApiBrain(Brain):
                     limit_wait -= wait
                     log.info("API rate limit; waiting %.1fs", wait)
                     await self._wait_out_limit(wait)
+                    self._attach_notes()  # what they said meanwhile
                     continue
                 if _retryable(exc) and attempt < MAX_RETRIES and not self._side_effects:
                     delay = self._retry_delays[min(attempt, len(self._retry_delays) - 1)]
@@ -985,17 +987,20 @@ class ApiBrain(Brain):
         """Wait until the account may ask again, counting down. Stop ends it at once."""
         self._log_event({"event": "limit_wait", "s": round(seconds, 1)})
         until = time.monotonic() + seconds
-        shown = 0
-        while (left := until - time.monotonic()) > 0:
+        shown, steers, hold = 0, len(self._steers), 0.0
+        while (left := until - (now := time.monotonic())) > 0:
             if self.control.stopped:
                 raise _StoppedError
-            if math.ceil(left) != shown and not self.control.paused:
+            if len(self._steers) != steers:  # leave "Noted: ..." up for a moment
+                steers, hold = len(self._steers), now + NOTED_S
+            if math.ceil(left) != shown and now >= hold and not self.control.paused:
                 shown = math.ceil(left)
-                self.surface.narrate(
-                    f"Your Claude account's limit per minute is reached. Going on in {shown} s")
+                self.surface.narrate(f"Account limit reached. Going on in {shown} s")
             await asyncio.sleep(min(0.1, left))
         if self.control.stopped:
             raise _StoppedError
+        if not self.control.paused:
+            self.surface.narrate("Going on…")  # or the pill would still speak of the limit
 
     # ------------------------------------------------------------------ tools
 

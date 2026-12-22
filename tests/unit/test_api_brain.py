@@ -730,6 +730,21 @@ async def test_the_monthly_spending_cap_is_not_waited_out() -> None:
     assert not res.ok and "spending limit" in res.text and len(env.requests) == 1
 
 
+async def test_words_said_while_waiting_for_a_limit_go_along() -> None:
+    env = Env([limited("1"), turn(e_text(0, "ok"), stop="end_turn")])
+    task = asyncio.ensure_future(env.brain.run_task("send it"))
+    while not any("Going on in" in str(v) for _, v in env.surface.events):
+        await asyncio.sleep(0.01)
+    assert await env.brain.steer("don't send it")
+    res = await asyncio.wait_for(task, 5)
+    assert res.ok and len(env.requests) == 2
+    assert "don't send it" in str(env.requests[1]["messages"][-1])
+    assert "don't send it" not in str(env.requests[0]["messages"])
+    said = [str(v) for k, v in env.surface.events if k == "narrate"]
+    last = max(i for i, line in enumerate(said) if "limit" in line)
+    assert "Going on…" in said[last + 1]  # the pill stops mentioning the limit
+
+
 async def test_waiting_for_a_limit_counts_down_and_stop_ends_it() -> None:
     env = Env([limited("30"), turn(e_text(0, "never"), stop="end_turn")])
     task = asyncio.ensure_future(env.brain.run_task("x"))
@@ -747,9 +762,10 @@ async def test_missing_key_is_friendly() -> None:
     assert not res.ok and "choose Setup" in res.text
 
 
-async def test_no_retry_once_streamed_steps_have_run() -> None:
+@pytest.mark.parametrize("err", [status_error(anthropic.InternalServerError, 529),
+                                 limited("1")])
+async def test_no_retry_once_streamed_steps_have_run(err: anthropic.APIStatusError) -> None:
     env = real_env([])
-    err = status_error(anthropic.InternalServerError, 529)
 
     def boom() -> None:
         raise err

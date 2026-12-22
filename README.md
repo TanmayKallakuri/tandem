@@ -180,9 +180,9 @@ you want to see tandem's costs apart from your others:
 
 1. Create a key in the Console under [API keys](https://platform.claude.com/keys/api-keys).
 2. Right-click tandem's icon next to the clock and choose **Setup…**.
-3. On the Claude page, choose **Use an API key**, paste it and press **Check and save**.
-4. Press **Next** until **Save and continue**. tandem then logs out of the browser account and
-   uses the key; until you do that, it keeps using the browser login.
+3. On the Claude page, choose **Use an API key**, paste it and press **Check and save**. If the
+   key works, tandem logs out of the browser account and uses the key from then on. You can close
+   the window.
 
 To go back, choose **Log in with your browser** on the same page.
 
@@ -252,7 +252,7 @@ file directly or open it from the tray menu.
   **Setup…**.
 - **No credit left.** Add some in the Claude Console under
   [Billing](https://platform.claude.com/spending/billing).
-- **"Your Claude account's limit per minute is reached."** New Claude Console accounts have low
+- **"Account limit reached."** New Claude Console accounts have low
   limits, which rise as you use them. tandem waits and goes on by itself. Yours are listed in the
   Console under [Rate limits](https://platform.claude.com/spending/rate-limits).
 - **It feels slow.** Claude needs about two seconds to think before each step. In the tray menu,
