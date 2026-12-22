@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import time
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -18,6 +19,7 @@ from tandem.contracts import SessionState, Verdict
 from tandem.control import Control
 from tandem.voice.config import VoiceConfig
 from tandem.voice.intents import IntentKind, classify
+from tandem.watchdog import WatchLogic
 
 
 class Surface:
@@ -215,6 +217,34 @@ async def test_esc_works_while_a_request_is_still_being_prepared(ends):
     app._submit_idle = prepare
     await app._submit("open Spotify and play something")
     assert active == [True, ends == "task"]
+
+
+async def test_esc_works_for_a_request_that_waited_for_the_old_task_to_end():
+    app = talking_app(running=False)
+    logic = WatchLogic(40, 3.0)
+    app.watchdog.set_session_active = logic.set_session_active
+    unwinding, seen = asyncio.Event(), []
+
+    async def run_task(text):
+        await unwinding.wait()
+
+    async def prepare(text, speed, asked):
+        seen.append(logic.on_key_down(0x1B, False, 1.5))
+        seen.append(logic.on_key_down(0x1B, False, 2.0))
+
+    app.brain = SimpleNamespace(set_speed=AsyncMock(), run_task=run_task, cfg=app.cfg,
+                                steer=AsyncMock(return_value=False))
+    app.fast_lane = None
+    app.voice, app.on_task_done, app._submit_idle = None, None, prepare
+    logic.set_session_active(True)
+    app.task = asyncio.create_task(app._run("the old task", "default"))
+    new = asyncio.create_task(app._submit("the new one"))
+    await asyncio.sleep(0.02)
+    assert logic.on_key_down(0x1B, False, 1.0) == ["esc_once"]  # still meant for the old task
+    unwinding.set()
+    await new
+    assert seen == [["esc_once"], ["stop"]]
+    assert not logic.session_active
 
 
 @pytest.mark.parametrize("quick", [True, False])  # a shortcut without Claude, or a real task

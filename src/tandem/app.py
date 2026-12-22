@@ -669,7 +669,9 @@ class App:
             self._steering = False
             if self.voice is not None and self.voice.running:
                 self._wake()  # "...and save it" right after needs no "Hey Claude"
-            self.watchdog.set_session_active(False)
+            self.watchdog.set_session_active(False)  # a first Esc for this task ends with it
+            if self._requesting:  # the next request waited for this end: Esc is its now
+                self.watchdog.set_session_active(True)
             self.watchdog.disarm()
             if self.on_task_done is not None:
                 self.on_task_done(result)
