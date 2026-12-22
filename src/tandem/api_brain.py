@@ -6,7 +6,8 @@ API directly removes that, and lets us do what the CLI cannot: **execute steps w
 model is still writing the batch** (fine-grained tool streaming, `eager_input_streaming`).
 Step 1 starts moving the pointer before step 2 has been generated.
 
-It is what tandem uses, billed to the person's own API key. `Brain` runs only for somebody
+It is what tandem uses, billed to the person's own Claude Console account, which they reach
+with a browser login (`tandem.login`) or an API key. `Brain` runs only for somebody
 who set ``backend = "cli"`` themselves.
 `ApiBrain` subclasses `Brain` and reuses every tool handler (`t_screenshot`, `t_act`, ...),
 so Guardian, fences, frames, steering and the activity log behave identically.
@@ -77,6 +78,7 @@ from .contracts import (
 )
 from .control import Control
 from .executor import Executor
+from .login import Login
 from .prompt import build_system_prompt
 from .win import integrity
 
@@ -600,7 +602,8 @@ class ApiBrain(Brain):
         reviewer: Reviewer,
         watch: InputWatch,
         control: Control,
-        api_key: str,
+        api_key: str = "",
+        login: Login | None = None,
         client_factory: Callable[..., Any] | None = None,
         streamed_execution: bool = True,
         max_tokens: int | None = None,
@@ -617,6 +620,7 @@ class ApiBrain(Brain):
             secure_timeout_s=secure_timeout_s,
         )
         self._api_key = api_key
+        self._login = login
         self._client_factory = client_factory or anthropic.AsyncAnthropic
         self.streamed_execution = streamed_execution
         self._max_tokens_override = max_tokens
@@ -662,9 +666,11 @@ class ApiBrain(Brain):
                 await self._close_unlocked()
                 self._s = type(self._s)()
             if self._api is None:
-                if not self._api_key:
-                    raise MissingKeyError("no API key")
-                self._api = self._client_factory(api_key=self._api_key, max_retries=0)
+                if self._login is None and not self._api_key:
+                    raise MissingKeyError("no login and no API key")
+                options = (self._login.client_options() if self._login is not None
+                           else {"api_key": self._api_key})
+                self._api = self._client_factory(**options, max_retries=0)
                 self._system_text = self._build_system()
                 self._messages = []
                 self._connected_key = self._session_key()
@@ -1224,7 +1230,7 @@ class ApiBrain(Brain):
 
 
 class MissingKeyError(Exception):
-    """ApiBrain was built without an API key."""
+    """ApiBrain was built with neither a login nor an API key."""
 
 
 class _StoppedError(Exception):
@@ -1258,6 +1264,8 @@ def _retryable(exc: BaseException) -> bool:
     if isinstance(exc, anthropic.APIStatusError):
         # An error in mid-stream arrives on a 200 response; only its type tells what it is.
         return exc.status_code in RETRYABLE_STATUS or exc.type in TRANSIENT_ERRORS
+    if isinstance(exc, anthropic.WorkloadIdentityError) and exc.status_code is not None:
+        return exc.status_code in RETRYABLE_STATUS  # renewing the login
     return isinstance(exc, anthropic.APIConnectionError)
 
 
@@ -1289,16 +1297,26 @@ def _final_reply(turn: Turn) -> tuple[str, bool]:
 
 def friendly_error(exc: BaseException) -> str:
     """A sentence the user can act on, never a stack trace."""
-    if isinstance(exc, (anthropic.AuthenticationError, MissingKeyError)):
-        return ("The Anthropic API key is missing or was rejected. Right-click tandem's icon next "
-                "to the clock, choose Setup and add a valid one.")
+    if isinstance(exc, anthropic.APIConnectionError):  # first: renewing a login raises both
+        return "Couldn't reach the Anthropic API. Check the internet connection."
+    if isinstance(exc, anthropic.WorkloadIdentityError):  # the login couldn't be renewed
+        if exc.status_code == 429:
+            return "Rate limited by the Anthropic API. Wait a moment and try again."
+        if (exc.status_code or 0) >= 500:
+            return f"Claude's service had a problem ({exc.status_code}). Try again shortly."
+    if isinstance(exc, (anthropic.AuthenticationError, MissingKeyError,
+                        anthropic.CredentialsError, anthropic.WorkloadIdentityError)):
+        return ("Claude didn't accept tandem's login or API key; a login runs out after some "
+                "weeks. Right-click tandem's icon next to the clock and choose Setup to "
+                "renew it.")
     if isinstance(exc, anthropic.PermissionDeniedError):
-        return "That API key isn't allowed to use this model."
+        return "Your Anthropic account isn't allowed to use this model."
     if isinstance(exc, anthropic.APIStatusError):
         if exc.status_code == 429 or exc.type == "rate_limit_error":
             return "Rate limited by the Anthropic API. Wait a moment and try again."
         if exc.status_code == 402 or "credit balance" in str(exc.message).lower():
-            return "The Anthropic account is out of credits."
+            return ("Your Claude Console account has no credit left. Add some at "
+                    "platform.claude.com, under Billing.")
         if exc.status_code == 529 or exc.type == "overloaded_error":
             return "Claude is overloaded right now. Try again in a minute."
         if exc.status_code >= 500:
@@ -1306,6 +1324,4 @@ def friendly_error(exc: BaseException) -> str:
         if exc.type in TRANSIENT_ERRORS:
             return "Claude's service had a problem. Try again shortly."
         return f"The API rejected the request: {str(exc.message)[:200]}"
-    if isinstance(exc, anthropic.APIConnectionError):
-        return "Couldn't reach the Anthropic API. Check the internet connection."
     return f"Something went wrong talking to Claude: {exc}"

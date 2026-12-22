@@ -113,10 +113,10 @@ class Config:
     takeover_move_px: int = 12
     double_esc_s: float = 3.0  # time to read "Press Esc again to stop" and do it
     dry_run: bool = False
-    # "auto": the Claude API, billed to the key stored with `tandem set-api-key`. "api": the
-    # same, but a key in ANTHROPIC_API_KEY counts too. "cli": the Claude Code you are signed
-    # in to yourself. tandem never picks or suggests "cli": Anthropic asks apps made for
-    # others to use API keys, not people's Claude plans.
+    # "auto": the Claude API, billed to the Console account you logged in to in the browser or,
+    # without a login, to the key you stored. "api": only a key, and one in ANTHROPIC_API_KEY
+    # counts too. "cli": the Claude Code you are signed in to yourself. tandem never picks or
+    # suggests "cli": Anthropic doesn't let apps made for others run on people's Claude plans.
     backend: Backend = "auto"
     streamed_execution: bool = True  # api backend: start acting while Claude writes
     drawn_cursor: bool = True  # hide the real cursor, draw Claude's

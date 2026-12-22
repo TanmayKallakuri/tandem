@@ -43,6 +43,7 @@ from .glue import Route, SpokenReviewer, route_utterance, strip_wake
 from .guardian import Guardian
 from .inputs import DryRunDriver, WinInputDriver
 from .inspect import UiaInspector
+from .login import Login, saved_login
 from .onboarding import Changes, is_done, save_settings
 from .ui import wording
 from .ui.bridge import QtSurface
@@ -65,7 +66,7 @@ SPEEDS = ("fastest", "default", "careful")
 # that was put up this recently.
 REVIEW_ANSWER_S = 15.0
 SHUTDOWN_WAIT_S = 10.0
-NO_KEY = "tandem needs an Anthropic API key first. Add one in Setup."
+NO_KEY = "tandem isn't connected to Claude yet. Log in or add an API key in Setup."
 BUSY = "Claude is working on something. Finish or stop it, then save again."
 # Whisper keeps only the last ~223 tokens of its prompt, so it has to stay short, with the
 # part that matters most (the wake phrase) at the end. No command sentences: Whisper can
@@ -188,7 +189,7 @@ class App:
 
     # ------------------------------------------------------------------ plumbing
 
-    def _make_brain(self, cfg: Config, key: str | None) -> Brain:
+    def _make_brain(self, cfg: Config, key: str | Login | None) -> Brain:
         common: dict[str, Any] = dict(
             cfg=cfg, screen=self.screen, executor=self.executor, inspector=self.inspector,
             surface=self.surface, reviewer=self.reviewer, watch=self.watchdog,
@@ -197,11 +198,14 @@ class App:
         brain: Brain
         if key:
             from .api_brain import ApiBrain
-            brain = ApiBrain(**common, api_key=key, streamed_execution=cfg.streamed_execution)
-            self.backend_note = "Claude API (billed to your key)"
+            login = key if isinstance(key, Login) else None
+            brain = ApiBrain(**common, login=login, api_key=key if isinstance(key, str) else "",
+                             streamed_execution=cfg.streamed_execution)
+            self.backend_note = ("Claude API (your Console login)" if login is not None
+                                 else "Claude API (billed to your key)")
         else:
             self.backend_note = ("Claude Code (your own sign-in)" if cfg.backend == "cli"
-                                 else "no API key yet: see Setup")
+                                 else "not connected yet: see Setup")
             brain = Brain(**common)
         brain.thumbnails = cfg.thumbnails
         return brain
@@ -217,7 +221,8 @@ class App:
 
     @property
     def has_claude(self) -> bool:
-        """Without a key, Claude Code is only used by someone who asked for it by name."""
+        """Without a login or key, Claude Code is only used by someone who asked for it by
+        name."""
         return self._key is not None or self.cfg.backend == "cli"
 
     def start(self, *, wait_for_setup: bool = False) -> None:
@@ -312,9 +317,8 @@ class App:
                     await (asyncio.wait({self.task}) if self.task is not None and self.running
                            else asyncio.sleep(0.2))
                 if problem:
-                    problem += (" The API key you saved is still stored, so tandem will use it "
-                                "from its next start. To delete it, remove "
-                                "tandem/anthropic-api-key in Windows Credential Manager.")
+                    problem += (" The login or key you saved is still stored, so tandem will use "
+                                "it from its next start. Open Setup again to change that.")
         except Exception as exc:
             log.exception("switching to the setup's settings failed")
             problem = f"Couldn't switch to the new settings ({type(exc).__name__})."
@@ -633,7 +637,7 @@ class App:
             return
         self._listening_token += 1
         if not self.has_claude:
-            log.warning("no API key is stored, so nothing was sent to Claude")
+            log.warning("no login or API key is stored, so nothing was sent to Claude")
             self.surface.set_state(SessionState.ERROR, NO_KEY)
             self._say(NO_KEY)
             if self.on_task_done is not None:
@@ -1035,11 +1039,14 @@ class App:
         app.quit()
 
 
-def _key_for(cfg: Config) -> str | None:
-    """The API key to use. None: they chose Claude Code themselves, or there is no key yet.
-    With "auto" only a key they stored counts; an env var alone never gets billed."""
+def _key_for(cfg: Config) -> str | Login | None:
+    """The browser login or API key to use. None: they chose Claude Code themselves, or there
+    is neither yet. With "auto" the login comes first, then a key they stored; an env var alone
+    never gets billed."""
     if cfg.backend == "cli":
         return None
+    if cfg.backend == "auto" and (login := saved_login()) is not None:
+        return login
     return load_api_key(allow_env=cfg.backend == "api")
 
 

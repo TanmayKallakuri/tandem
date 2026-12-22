@@ -9,9 +9,10 @@ YOU NEED
   - Python 3.13: "Windows installer (64-bit)" on this page:
     https://www.python.org/downloads/release/python-31317/
     (newer 3.13 versions have no installer, and 3.14 or 3.15 won't work)
-  - An Anthropic API key (made in the Claude Console,
-    platform.claude.com/keys/api-keys; Anthropic bills that key for what
-    tandem uses)
+  - A Claude Console account (platform.claude.com), from which you pay
+    Anthropic for what tandem uses. A Claude subscription doesn't cover that
+    by itself, but Max, Ultra and Team plans include monthly API credits you
+    can claim for it.
   - An internet connection and about 2 GB of free disk space
     (5 GB with the extra NVIDIA files)
 
@@ -32,9 +33,10 @@ You do not need to be an administrator.
 
 START IT
   Open the Start menu and type "tandem". It sits next to the clock.
-  The first time, a short setup window asks for your API key and whether
-  Claude should check with you before big steps. To open it again,
-  right-click the icon next to the clock and choose "Setup...".
+  The first time, a short setup window lets you log in with your browser (or
+  paste an API key) and asks whether Claude should check with you before big
+  steps. To open it again, right-click the icon next to the clock and choose
+  "Setup...".
   To talk to it, it downloads a speech model (about 500 MB) the first time
   you use voice.
 
@@ -44,7 +46,9 @@ UPDATE
 REMOVE
   Quit tandem, then double-click "Uninstall tandem". Keep this folder for
   that, or download it again later. It removes the program and its Start
-  menu entry. It asks before deleting your settings, logs and saved API key.
+  menu entry. It asks before deleting your settings, logs, login and saved
+  API key. To cancel the login at Anthropic too, choose "Log out" in Setup
+  before you uninstall.
   Python and downloaded speech models stay.
 
 IF SOMETHING GOES WRONG

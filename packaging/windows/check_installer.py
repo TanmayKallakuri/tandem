@@ -174,6 +174,9 @@ def main() -> None:
         log = Path(env["LOCALAPPDATA"]) / "tandem/logs/tandem.log"
         log.parent.mkdir()
         log.write_text("x")
+        tokens = Path(env["LOCALAPPDATA"]) / "tandem/login/credentials/tandem.json"
+        tokens.parent.mkdir(parents=True)
+        tokens.write_text("x")
         others = Path(env["APPDATA"]) / "tandem/another program.db"
         for file in (others, *map(others.with_name, ("config.toml", "config-x1.tmp"))):
             file.write_text("x")
@@ -200,6 +203,7 @@ def main() -> None:
             "and it says which files are left",
             out,
         )
+        check(not tokens.exists(), "the browser login is deleted", out)
         check(
             not installed() and not (menu / "tandem.lnk").exists(),
             "the program and its shortcut are gone",

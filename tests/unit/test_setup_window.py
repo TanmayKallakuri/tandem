@@ -20,6 +20,7 @@ from PySide6.QtGui import QKeyEvent
 from PySide6.QtWidgets import QApplication
 
 from tandem.config import Config
+from tandem.login import LoginResult, LogoutResult
 from tandem.onboarding import Hearing, KeyCheck, Mic, PlanState, PlanStatus
 from tandem.ui import setup_window as sw
 from tandem.ui.setup_window import APPROVALS, CLAUDE, DONE, TRY, VOICE, WELCOME
@@ -63,14 +64,39 @@ class Meter:
         return self.pc.level
 
 
+class BrowserLogin:
+    """A login that ends when the test says how."""
+
+    def __init__(self, pc):
+        self.pc, self.page, self.ended = pc, "", threading.Event()
+
+    def run(self):
+        self.page = "https://platform.claude.com/oauth/authorize?x=1"
+        self.ended.wait(10)
+        self.pc.logged_in = self.pc.logged_in or self.pc.login_ends is LoginResult.OK
+        return self.pc.login_ends
+
+    def cancel(self):
+        too_late = self.pc.logged_in
+        if not too_late:
+            self.pc.login_ends = LoginResult.CANCELLED
+        self.ended.set()
+        return too_late
+
+
 class PC:
     """What the window can find out and change."""
 
     hotkey_label = "Ctrl+Alt+Space"
 
     def __init__(self, *, plan=READY, stored=False, check=KeyCheck.OK, stores=True, apply="",
-                 finishes=True, env=False):
+                 finishes=True, env=False, logged_in=False, login_ends=LoginResult.OK,
+                 login_works=KeyCheck.OK, logs_out=LogoutResult.DONE):
         self.env = env
+        self.logged_in, self.login_ends = logged_in, login_ends
+        self.login_works, self.logs_out = login_works, logs_out
+        self.logins, self.may_log_out = [], threading.Event()
+        self.may_log_out.set()
         self.plan, self.stored, self.check = plan, stored, check
         self.stores, self.apply, self.finishes = stores, apply, finishes
         self.saved_keys, self.applied, self.ran, self.opened = [], [], [], []
@@ -99,6 +125,18 @@ class PC:
         self.saved_keys.append(key)
         return self.stores
 
+    def login(self):
+        self.logins.append(BrowserLogin(self))
+        return self.logins[-1]
+
+    async def check_login(self):
+        return self.login_works
+
+    def log_out(self):
+        self.logged_in = self.logged_in and self.logs_out is LogoutResult.STILL_THERE
+        self.may_log_out.wait(10)
+        return self.logs_out
+
     def mark_done(self):
         self.done += 1
 
@@ -106,6 +144,8 @@ class PC:
         self.window = w = sw.SetupWindow(self, saved or Config(), sw.SetupServices(
             plan=lambda: self.plan, check_key=self.check_key, key_stored=lambda: self.stored,
             env_key=lambda: self.env, store_key=self.store_key, mics=lambda: self.mics,
+            logged_in=lambda: self.logged_in, login=self.login,
+            check_login=self.check_login, log_out=self.log_out,
             hearing=lambda: Hearing.CPU,
             model_ready=lambda _h: False, mark_done=self.mark_done, meter=lambda: Meter(self)))
         await w._look_around()
@@ -118,6 +158,7 @@ class PC:
 async def idle(w):
     while w._tasks:
         await asyncio.gather(*w._tasks)
+        await asyncio.sleep(0)  # finished ones are only taken off the list after this
 
 
 CLI = replace(Config(), backend="cli")  # somebody who chose their own Claude Code
@@ -137,11 +178,12 @@ def no_wait(monkeypatch, qapp):
 
 @pytest.mark.parametrize("backend", ["auto", "api"])
 async def test_a_plan_is_never_offered(backend):
-    """Apps made for others are asked to use API keys, so only settings can choose a plan."""
+    """Apps made for others may not run on people's plans, so only settings can choose one."""
     w = await PC().open(CLAUDE, replace(Config(), backend=backend))
-    assert not any(shown(x) for x in (w.use_plan, w.use_key, w.sign_in))
-    assert shown(w.key) and shown(w.about_key) and shown(w.get_key) and w._plan is None
-    assert not w.next.isEnabled()
+    assert not any(shown(x) for x in (w.use_plan, w.sign_in))
+    assert shown(w.use_login) and shown(w.use_key) and shown(w.about_paying) and w._plan is None
+    w.use_key.setChecked(True)
+    assert shown(w.key) and shown(w.get_key) and not w.next.isEnabled()
     w.key.setText(KEY)
     w.save_key()
     await idle(w)
@@ -181,6 +223,175 @@ async def test_without_claude_code_it_offers_to_get_it():
 async def test_no_answer_about_the_plan_is_not_a_dead_end():
     w = await PC(plan=PlanStatus(PlanState.UNKNOWN)).open(CLAUDE, CLI)
     assert w.next.isEnabled() and shown(w.check_again)
+
+
+@pytest.mark.parametrize(("backend", "stored", "logged_in", "login"), [
+    ("auto", False, False, True), ("auto", True, False, False), ("auto", True, True, True),
+    ("api", True, True, False),
+])
+async def test_the_browser_login_comes_first_unless_a_key_is_in_use(backend, stored, logged_in,
+                                                                    login):
+    w = await PC(stored=stored, logged_in=logged_in).open(
+        CLAUDE, replace(Config(), backend=backend))
+    assert w.use_login.isChecked() is login and w.use_key.isChecked() is not login
+    assert w.next.isEnabled() is (stored or logged_in)
+
+
+async def begin_login(w):
+    w.log_in.click()
+    while not w.copy_link.isEnabled():
+        await asyncio.sleep(0.01)
+
+
+async def test_logging_in_with_the_browser():
+    pc = PC()
+    w = await pc.open(CLAUDE)
+    assert shown(w.log_in) and not shown(w.log_out) and w.unsaved() == {}
+    await begin_login(w)
+    w.start_login()  # a second click starts nothing
+    assert len(pc.logins) == 1 and shown(w.cancel_login) and not shown(w.log_in)
+    assert not w.next.isEnabled()
+    w.copy_link.click()
+    assert QApplication.clipboard().text() == pc.logins[0].page
+    pc.logins[0].ended.set()
+    await idle(w)
+    assert w.next.isEnabled() and shown(w.log_out) and shown(w.add_credit)
+    assert w.unsaved() == {("", "backend"): "auto"}  # the app learns of it even without "Save"
+
+
+@pytest.mark.parametrize(("ends", "works", "says"), [
+    *[(k, KeyCheck.OK, v) for k, v in sw.LOGIN_PROBLEMS.items()],
+    (LoginResult.OK, KeyCheck.REJECTED, "refused"),
+])
+async def test_a_login_that_fails_says_why_and_can_be_repeated(ends, works, says):
+    pc = PC(login_ends=ends, login_works=works)
+    w = await pc.open(CLAUDE)
+    await begin_login(w)
+    pc.logins[0].ended.set()
+    await idle(w)
+    assert says in w.login_note.text() and shown(w.log_in) and not w.next.isEnabled()
+    assert not pc.logged_in
+
+
+async def test_a_login_counts_even_if_claude_cannot_be_reached_right_after():
+    pc = PC(login_works=KeyCheck.OFFLINE)
+    w = await pc.open(CLAUDE)
+    await begin_login(w)
+    pc.logins[0].ended.set()
+    await idle(w)
+    assert pc.logged_in and w.next.isEnabled()
+
+
+@pytest.mark.parametrize("how", ["button", "window"])
+async def test_a_login_can_be_cancelled(how):
+    pc = PC()
+    w = await pc.open(CLAUDE)
+    await begin_login(w)
+    if how == "button":
+        w.cancel_login.click()
+        await idle(w)
+        assert shown(w.log_in) and w.login_note._role != "danger"
+    else:
+        w.close()
+    assert pc.logins[0].ended.is_set() and not pc.logged_in
+
+
+async def test_every_login_result_has_words():
+    assert set(sw.LOGIN_PROBLEMS) == set(LoginResult) - {LoginResult.OK}
+
+
+@pytest.mark.parametrize(("how", "says"), [
+    (LogoutResult.DONE, "never sees"), (LogoutResult.ONLY_HERE, "couldn't be told"),
+    (LogoutResult.STILL_THERE, "couldn't be deleted"),
+])
+async def test_logging_out(how, says):
+    pc = PC(logged_in=True, logs_out=how)
+    w = await pc.open(CLAUDE)
+    w.log_out.click()
+    await idle(w)
+    out = how is not LogoutResult.STILL_THERE
+    assert shown(w.log_in) is out and w.next.isEnabled() is not out
+    assert says in w.login_note.text() and w.unsaved() == {("", "backend"): "auto"}
+
+
+async def test_closing_while_logging_out_still_tells_the_app():
+    pc = PC(logged_in=True)
+    pc.may_log_out.clear()  # Anthropic takes its time
+    w = await pc.open(CLAUDE)
+    w.log_out.click()
+    await asyncio.sleep(0.05)
+    told = []
+    w.closed.connect(lambda: told.append(w.unsaved()))
+    w.close()
+    assert told == [{("", "backend"): "auto"}] and not pc.logged_in
+    pc.may_log_out.set()
+
+
+async def test_logging_out_does_not_take_the_owner_off_their_plan():
+    w = await PC(logged_in=True).open(CLAUDE, CLI)
+    w.use_login.setChecked(True)
+    w.log_out.click()
+    await idle(w)
+    assert w.unsaved() == {("", "backend"): "cli"}
+
+
+async def test_a_login_that_ran_out_can_be_renewed_here():
+    pc = PC(logged_in=True, login_works=KeyCheck.REJECTED)
+    w = await pc.open(CLAUDE)
+    assert "ran out" in w.login_note.text() and shown(w.log_in) and not w.next.isEnabled()
+    pc.login_ends = LoginResult.TIMED_OUT  # the old one is still stored, but doesn't count
+    await begin_login(w)
+    pc.logins[0].ended.set()
+    await idle(w)
+    assert shown(w.log_in) and not w.next.isEnabled()
+
+
+@pytest.mark.parametrize("too_late", [False, True])
+async def test_choosing_a_key_stops_a_login_that_is_going_on(too_late):
+    pc = PC(stored=True)
+    w = await pc.open(CLAUDE)
+    w.use_login.setChecked(True)
+    await begin_login(w)
+    pc.logged_in = too_late  # it had just been stored
+    w.use_key.setChecked(True)
+    assert pc.logins[0].ended.is_set()
+    w._show_page(VOICE)
+    w.go_next()
+    await idle(w)
+    assert w.page == TRY and not pc.logged_in and len(pc.applied) == 1
+
+
+async def test_a_login_that_ends_as_the_window_closes_reaches_the_app():
+    pc = PC()
+    w = await pc.open(CLAUDE)
+    await begin_login(w)
+    pc.logged_in = True
+    w.close()
+    assert w.unsaved() == {("", "backend"): "auto"} and pc.done == 1
+
+
+async def test_a_key_saved_later_replaces_the_login():
+    pc = PC(logged_in=True)
+    w = await pc.open(CLAUDE)
+    w.use_key.setChecked(True)
+    w.key.setText(KEY)
+    w.save_key()
+    await idle(w)
+    assert pc.saved_keys == [KEY] and not pc.logged_in and w.unsaved() == {("", "backend"): "auto"}
+
+
+@pytest.mark.parametrize("works", [True, False])
+async def test_choosing_a_key_ends_the_login_so_only_one_account_pays(works):
+    pc = PC(stored=True, logged_in=True,
+            logs_out=LogoutResult.DONE if works else LogoutResult.STILL_THERE)
+    w = await pc.open(CLAUDE)
+    w.use_key.setChecked(True)
+    assert "logs out" in w.key_note.text()
+    w._show_page(VOICE)
+    w.go_next()
+    await idle(w)
+    assert pc.logged_in is not works and len(pc.applied) == works
+    assert w.page == (TRY if works else VOICE) and shown(w.problem) is not works
 
 
 async def test_a_key_is_checked_stored_and_forgotten():

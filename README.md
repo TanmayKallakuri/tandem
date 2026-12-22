@@ -132,9 +132,11 @@ of seconds. Pick a speed in the composer or the tray menu:
 ## Set up
 
 You need Windows 11, Python 3.13 ([3.13.17](https://www.python.org/downloads/release/python-31317/)
-is the last one with a Windows installer) and an Anthropic API key, which you can make in the
-[Claude Console](https://platform.claude.com/keys/api-keys). Anthropic bills that key for
-what tandem uses.
+is the last one with a Windows installer) and a [Claude Console](https://platform.claude.com)
+account, from which you pay Anthropic for what tandem uses. A Claude subscription doesn't cover
+that by itself, but Max, Ultra and Team plans include
+[monthly API credits](https://platform.claude.com/docs/en/about-claude/api-credits-for-subscribers)
+you can claim for it.
 
 ```powershell
 git clone https://github.com/TanmayKallakuri/tandem; cd tandem
@@ -145,9 +147,9 @@ py -3.13 -m venv .venv
 
 The first start opens a short setup window. You choose there:
 
-- **Your API key.** Paste it there. tandem checks it with a free request and saves it in
-  Windows Credential Manager, never in a file. `.venv\Scripts\tandem set-api-key` does the
-  same from a terminal, and with `--remove` it deletes the key.
+- **How it reaches Claude.** Log in to your Console account in your browser, or paste an API
+  key. From a terminal, `.venv\Scripts\tandem login` and `.venv\Scripts\tandem set-api-key`
+  do the same, and with `--remove` they log out or delete the key.
 - **Whether it asks before big steps**, or goes ahead while you watch.
 - **Whether to talk to it.** Pick your microphone, watch it react to your voice, and see
   whether your processor or your graphics card will do the listening.
@@ -173,7 +175,7 @@ cursor_speed = "balanced"    # deliberate | balanced | fast
 hotkey = "ctrl+alt+space"
 approvals = "ask"            # "watch" goes ahead without waiting for your approval
 review_countdown_s = 4       # how long a step is shown before it runs; 0 doesn't show it
-backend = "auto"             # "api" also accepts a key in ANTHROPIC_API_KEY
+backend = "auto"             # "api" uses only an API key, also one in ANTHROPIC_API_KEY
 drawn_cursor = true          # hide your pointer and draw Claude's while it works
 fast_lane = true             # let simple commands skip Claude
 thumbnails = true            # let Claude see small previews of your other monitors
@@ -192,6 +194,11 @@ file directly or open it from the tray menu.
 ## Privacy
 
 - **Screenshots** go to Claude so it can see what it's doing. tandem doesn't save them.
+- **Your login** happens on Anthropic's own page, so tandem never sees your password. It uses
+  [Anthropic's command-line tool](https://github.com/anthropics/anthropic-cli) for that, which
+  it downloads the first time (12 MB). The login is kept in `%LOCALAPPDATA%\tandem\login`, in a
+  plain file that other programs you run could read. Logging out deletes it and cancels it at
+  Anthropic. An API key is kept in Windows Credential Manager instead, never in a file.
 - **Your voice** is turned into text on your computer. The audio never leaves it.
 - **The activity log** in `%LOCALAPPDATA%\tandem\logs` records which steps ran and how
   long they took. It doesn't record screenshots, what was typed, or what you said, unless
@@ -209,8 +216,12 @@ file directly or open it from the tray menu.
 - **Voice isn't hearing you.** Check that the right microphone is in use (set `mic_name`
   if it isn't the Windows default), and with a GPU, give the first start its 20 seconds
   to warm up.
-- **"tandem needs an Anthropic API key first."** Open **Setup…** from the tray menu and paste
-  one. The **Brain** line in the tray menu then says Claude API.
+- **"tandem isn't connected to Claude yet."** Open **Setup…** from the tray menu and log in or
+  add an API key. The **Brain** line in the tray menu then says Claude API.
+- **Claude didn't accept tandem's login.** A login runs out after some weeks. Log in again in
+  **Setup…**.
+- **No credit left.** Add some in the Claude Console under
+  [Billing](https://platform.claude.com/spending/billing).
 
 ## Licence
 

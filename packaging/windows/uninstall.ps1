@@ -74,7 +74,7 @@ function Uninstall-Tandem {
     # Only what tandem itself writes: another program may use a folder with the same name.
     $data = @()
     if ($env:APPDATA) { $data += @{ path = (Join-Path $env:APPDATA 'tandem'); what = 'your settings and saved preferences'; names = 'config.toml', 'config-*.tmp', 'preferences.md', 'setup.json' } }
-    if ($env:LOCALAPPDATA) { $data += @{ path = (Join-Path $env:LOCALAPPDATA 'tandem'); what = 'activity and crash logs'; names = 'logs', 'workdir' } }
+    if ($env:LOCALAPPDATA) { $data += @{ path = (Join-Path $env:LOCALAPPDATA 'tandem'); what = 'activity and crash logs, and your Claude login if you logged in'; names = 'logs', 'workdir', 'login', 'tools' } }
     foreach ($d in $data) {
         $names = $d.names
         $d.files = @(Get-ChildItem -LiteralPath $d.path -Force -ErrorAction SilentlyContinue |
@@ -94,7 +94,7 @@ function Uninstall-Tandem {
         foreach ($link in $links) { Remove-Item -LiteralPath $link -Force }
         foreach ($e in $envs) { Remove-Tree $e.FullName }
         if (@($envs | Where-Object { Test-Path -LiteralPath $_.FullName }).Count) {
-            Fail "Some files in $root could not be deleted. Restart your computer and run this again. Your settings, logs and API key were kept."
+            Fail "Some files in $root could not be deleted. Restart your computer and run this again. Your settings, logs, login and API key were kept."
         }
         if ($marker -and (Test-Path -LiteralPath $marker)) { Remove-Item -LiteralPath $marker -Force }
         if ($root -and (Test-Path -LiteralPath $root) -and -not (Get-ChildItem -LiteralPath $root -Force)) {
