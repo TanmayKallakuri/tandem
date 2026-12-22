@@ -188,14 +188,16 @@ def test_every_task_gets_fresh_hooks():
         wd.set_session_active(True)
         wd.set_session_active(True)  # the same task
         for _ in range(100):
-            if len(made) == 2:
+            if len(removed) == 2:
                 break
             time.sleep(0.01)
         assert made == [[1, 2], [3, 4]] and removed == [1, 2]
+        wd._install_hooks = lambda: [9]  # Windows refuses one of them: the old pair stays
+        assert wd._renew_hooks([3, 4]) == [3, 4] and removed == [1, 2, 9]
     finally:
         wd.stop()
         watchdog._user32.UnhookWindowsHookEx = unhook
-    assert removed == [1, 2, 3, 4]
+    assert removed == [1, 2, 9, 3, 4]
 
 
 def test_parse_hotkey():

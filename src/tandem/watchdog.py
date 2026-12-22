@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import contextlib
 import ctypes
+import logging
 import math
 import threading
 import time
@@ -20,6 +21,8 @@ from ctypes import wintypes
 
 from tandem.contracts import InputWatch
 from tandem.inputs import parse_combo, vk_of
+
+log = logging.getLogger(__name__)
 
 VK_ESCAPE = 0x1B
 _MODIFIER_VKS = frozenset({0x10, 0x11, 0x12, 0x5B, 0x5C, 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5})
@@ -392,9 +395,14 @@ class InputWatchdog(InputWatch):
     def _renew_hooks(self, old: list[int]) -> list[int]:
         """Windows drops a hook that answered too slowly once too often (a busy PC) and tells
         nobody. Esc and taking over must work in every task, so each one gets fresh hooks."""
-        for hook in old:  # first: with both in place, one Esc would count as two
+        new = self._install_hooks()
+        failed = len(new) < 2
+        if failed:
+            log.warning("could not renew the input hooks (error %s)", ctypes.get_last_error())
+        # Hooks are only called from the message loop, so nothing is ever seen by both sets.
+        for hook in new if failed else old:
             _user32.UnhookWindowsHookEx(hook)
-        return self._install_hooks()
+        return old if failed else new
 
     @staticmethod
     def _safe(fn: Callable[..., None], *args: object) -> None:
