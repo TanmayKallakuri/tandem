@@ -689,7 +689,7 @@ async def test_overloaded_gives_up_after_two_retries_with_friendly_text() -> Non
 async def test_auth_and_rate_limit_errors_are_friendly_and_not_retried() -> None:
     env = Env([status_error(anthropic.AuthenticationError, 401)])
     res = await env.brain.run_task("x")
-    assert not res.ok and "tandem set-api-key" in res.text and len(env.requests) == 1
+    assert not res.ok and "choose Setup" in res.text and len(env.requests) == 1
     env = Env([status_error(anthropic.RateLimitError, 429)])
     res = await env.brain.run_task("x")
     assert not res.ok and "rate" in res.text.lower() and len(env.requests) == 1
@@ -699,7 +699,7 @@ async def test_missing_key_is_friendly() -> None:
     env = Env([])
     env.brain._api_key = ""
     res = await env.brain.run_task("x")
-    assert not res.ok and "tandem set-api-key" in res.text
+    assert not res.ok and "choose Setup" in res.text
 
 
 async def test_no_retry_once_streamed_steps_have_run() -> None:

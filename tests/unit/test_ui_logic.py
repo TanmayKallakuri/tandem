@@ -247,6 +247,24 @@ async def test_a_countdown_does_not_run_out_over_words_still_being_heard() -> No
     assert await task is ReviewDecision.PROCEED
 
 
+@pytest.mark.parametrize(("verdict", "gone"), [(Verdict.REVIEW, True), (Verdict.APPROVE, False)])
+async def test_taking_over_only_drops_a_card_that_counts_down(verdict, gone) -> None:
+    r, _host, _clock = make()
+    task = asyncio.create_task(r.ask(Review(verdict), "click Pay", countdown_s=4.0))
+    await settle()
+    assert r.drop_countdown() is gone
+    await settle()
+    assert task.done() is gone
+    r.cancel_pending()
+    assert await task is ReviewDecision.CANCEL
+
+
+def test_a_card_to_watch_says_how_to_pause_and_one_to_answer_does_not() -> None:
+    for watched in (True, False):
+        card = wording.review_card(Review(Verdict.REVIEW, "pays", watched=watched), "click Pay")
+        assert ("mouse" in wording.countdown_caption(card, 3.2, held=False)) is watched
+
+
 async def test_a_noisy_room_does_not_hold_a_countdown_for_good() -> None:
     r, _host, clock = make()
     r.hearing = lambda: True

@@ -49,6 +49,7 @@ from .ui.bridge import QtSurface
 from .ui.composer import Composer
 from .ui.reviewer import QtReviewer
 from .ui.setup_window import SetupWindow
+from .voice.intents import is_refusal
 from .voice.session import VoiceSession
 from .watchdog import InputWatchdog, hotkey_free
 from .win import clipboard, integrity
@@ -312,8 +313,8 @@ class App:
                            else asyncio.sleep(0.2))
                 if problem:
                     problem += (" The API key you saved is still stored, so tandem will use it "
-                                "from its next start. To delete it, run tandem set-api-key "
-                                "--remove.")
+                                "from its next start. To delete it, remove "
+                                "tandem/anthropic-api-key in Windows Credential Manager.")
         except Exception as exc:
             log.exception("switching to the setup's settings failed")
             problem = f"Couldn't switch to the new settings ({type(exc).__name__})."
@@ -385,6 +386,9 @@ class App:
 
     def _use_approvals(self, approvals: Approvals) -> None:
         self.cfg = replace(self.cfg, approvals=approvals)
+        self.brain.cfg = replace(self.brain.cfg, approvals=approvals)  # a task starts from it
+        if self.setup is not None:
+            self.setup.show_approvals(approvals)
         self.executor.settings = replace(self.executor.settings, approvals=approvals)
 
     def set_approvals(self, approvals: Approvals) -> None:
@@ -681,6 +685,7 @@ class App:
         if self.control.takeover(how):
             self.event_log({"event": "takeover", "how": how})
             self.watchdog.disarm()
+            self.qt_reviewer.drop_countdown()
             self.surface.set_state(SessionState.PAUSED)
 
     def on_resume(self) -> None:
@@ -823,6 +828,13 @@ class App:
         recent = asked is not None and time.monotonic() - asked <= REVIEW_ANSWER_S
         return recent or self._awake_at(started_at) or strip_wake(text)[0]
 
+    def _saw_it_coming(self, started_at: float | None) -> bool:
+        """While they only watch, a "no, no" may begin just before the card goes up. It is
+        about what Claude is doing all the same, and nothing else will hold the step."""
+        return (self.cfg.approvals == "watch"
+                and self.reviewer.review_verdict is Verdict.REVIEW
+                and started_at is not None and time.monotonic() - started_at <= REVIEW_ANSWER_S)
+
     def on_utterance(self, text: str, started_at: float | None = None) -> None:
         """``started_at``: time.monotonic() when the words began to be spoken."""
         if self._closing:
@@ -838,6 +850,14 @@ class App:
                 and not self._may_answer_review(text, started_at,
                                                 yes=route.kind == "approve")):
             route = Route("ignore")
+        if (review_pending and route.kind in ("task", "steer", "ignore") and is_refusal(text)
+                and self.reviewer.review_verdict is not Verdict.HANDOFF
+                and (self._may_answer_review(text, started_at, yes=False)
+                     or self._saw_it_coming(started_at))):
+            if route.kind == "ignore":
+                route = Route("decline")
+            else:  # "don't send it, change the date first": both the no and the rest count
+                self.qt_reviewer.press("secondary")
         if (route.kind in ("task", "steer") and started_at is not None
                 and started_at < self._stopped_at):
             route = Route("ignore")  # said before the Stop, only transcribed after it
@@ -861,6 +881,7 @@ class App:
                 self.on_takeover("voice", said_at=started_at)  # halts fast-lane actions
             elif self.control.takeover("voice"):
                 self.watchdog.disarm()
+                self.qt_reviewer.drop_countdown()
                 self.surface.set_state(SessionState.PAUSED, "Paused. Say continue when ready.")
         elif route.kind == "resume":
             self.on_resume()
@@ -879,7 +900,9 @@ class App:
 
     def on_esc_once(self) -> None:
         if self.running:
-            self.surface.narrate("Press Esc again to stop")
+            skipped = self.qt_reviewer.drop_countdown()  # don't run it while they reach for the 2nd
+            self.surface.narrate("Skipped that step. Press Esc again to stop" if skipped else
+                                 "Press Esc again to stop")
 
     def _note_stop(self, said_at: float | None) -> None:
         """Words spoken before this don't start anything. A spoken "stop" counts from when it

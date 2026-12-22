@@ -130,6 +130,53 @@ def test_approvals_from_the_tray_hold_even_if_they_cannot_be_saved(rig, fails):
     assert len(rig.app.tray.said) == (1 if fails else 0)
 
 
+async def test_a_task_does_not_undo_a_change_of_approvals(rig):
+    rig.app.executor = SimpleNamespace(settings=ExecutorSettings())
+    rig.app.set_approvals("watch")
+    brain = rig.app.brain
+
+    async def set_speed(speed):
+        brain.cfg = replace(brain.cfg, speed=speed)
+
+    async def run_task(text):
+        return None
+
+    brain.set_speed, brain.run_task = set_speed, run_task
+    rig.app.watchdog = SimpleNamespace(set_session_active=lambda on: None, disarm=lambda: None)
+    rig.app.loop, rig.app.on_task_done = asyncio.get_running_loop(), None
+    await rig.app._run("hello", "careful")
+    assert (rig.app.cfg.approvals, rig.app.cfg.speed) == ("watch", "careful")
+
+
+def test_an_open_setup_window_follows_the_tray(rig):
+    seen = []
+    rig.app.executor = SimpleNamespace(settings=ExecutorSettings())
+    rig.app.setup = SimpleNamespace(show_approvals=seen.append)
+    rig.app.set_approvals("watch")
+    assert seen == ["watch"]
+
+
+async def test_the_real_app_is_wired_for_approvals(monkeypatch):
+    qt = pytest.importorskip("PySide6.QtWidgets")
+    qt.QApplication.instance() or qt.QApplication([])
+    monkeypatch.setattr(app_mod, "choose_hotkey", lambda wanted: wanted)
+    monkeypatch.setattr(app_mod, "save_settings", lambda changes: None)
+    monkeypatch.setattr(app_mod, "load_api_key", lambda *, allow_env=False: None)
+    app = app_mod.App(replace(Config(), approvals="watch", drawn_cursor=False),
+                      loop=asyncio.get_running_loop())
+    assert app.executor.settings.approvals == "watch"
+    assert app.qt_reviewer.hearing == app.hearing_words
+    app.build_tray(qt.QApplication.instance())
+    ways = next(a.menu() for a in app.tray.contextMenu().actions() if a.text() == "Approvals")
+    ask, watch = ways.actions()
+    app.tray.contextMenu().aboutToShow.emit()
+    assert watch.isChecked() and not ask.isChecked()
+    ask.trigger()
+    assert app.executor.settings.approvals == app.cfg.approvals == "ask"
+    app.tray.contextMenu().aboutToShow.emit()
+    assert ask.isChecked()
+
+
 async def test_what_is_only_for_this_run_is_kept(rig):
     rig.app.cfg = rig.app.brain.cfg = replace(Config(), hotkey="ctrl+alt+j", dry_run=True)
     rig.app.cfg = replace(rig.app.cfg, speed="careful")  # picked, not yet used by the brain

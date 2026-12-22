@@ -88,6 +88,17 @@ def is_review_approval(text: str) -> bool:
     return _normalize(text) in _REVIEW_APPROVALS
 
 
+_REFUSALS = frozenset({"stop", "no", "nope", "dont", "not", "never", "wait", "cancel", "abort",
+                       "halt", "hang", "hold", "wrong", "cant", "shouldnt"})
+
+
+def is_refusal(text: str) -> bool:
+    """Whether ``text``, said while a review card is up, sounds like "not that": "no no no",
+    "wait wait", "don't buy it". Wrong now and then, but a step that doesn't run does no harm."""
+    words = re.findall(r"[a-z]+", text.lower().replace("\u2019", "").replace("'", ""))
+    return not _REFUSALS.isdisjoint(words)
+
+
 def classify(text: str) -> Intent:
     stripped = text.strip()
     normalized = _normalize(stripped)

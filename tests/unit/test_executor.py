@@ -1219,7 +1219,36 @@ async def test_watching_what_changed_under_the_countdown_is_still_not_clicked():
     assert (await rig.run([click()])).status == "stale" and rig.driver.calls == []
 
 
-async def test_watching_a_note_to_remember_is_shown_before_it_is_saved():
-    rig = watching()
+@pytest.mark.parametrize(("countdown", "shown"), [(0.0, 4.0), (6.0, 6.0)])
+async def test_watching_a_note_to_remember_is_always_shown_before_it_is_saved(countdown, shown):
+    rig = watching(review_countdown_s=countdown)
     assert await rig.ex.confirm(Review(Verdict.APPROVE, "Remember it"), "Save") is None
-    assert rig.reviewer.calls[0][0].verdict is Verdict.REVIEW
+    review, _, countdown_s = rig.reviewer.calls[0]
+    assert review.verdict is Verdict.REVIEW and countdown_s == shown
+
+
+async def test_watching_the_mouse_and_keys_still_stop_claude_while_a_step_is_shown():
+    rig = watching(Review(Verdict.APPROVE, "pays"))
+    out = await rig.run([click()])
+    assert out.status == "completed" and rig.reviewer.watch_armed_during == [True]
+    assert rig.watch.events == []  # never off, and moves count all the time
+    rig = watching(Review(Verdict.APPROVE, "pays"))
+    rig.reviewer.on_ask = lambda: rig.control.takeover("mouse")
+    out = await rig.run([click()])
+    assert out.status == "interrupted" and rig.driver.calls == []
+    assert "don't try it again unless" in out.message  # reaching for the mouse was the no
+
+
+async def test_watching_a_password_still_leaves_them_the_mouse():
+    rig = watching(Review(Verdict.HANDOFF, "a password"))
+    await rig.run([click()])
+    assert rig.reviewer.watch_armed_during == [False]
+
+
+@pytest.mark.parametrize(("before", "after"), [("ask", "watch"), ("watch", "ask")])
+async def test_changing_the_setting_while_a_card_is_up_does_not_spoil_the_step(before, after):
+    rig = Rig(Review(Verdict.APPROVE, "pays"))
+    rig.ex.settings = ExecutorSettings(move_s=0, approvals=before)
+    rig.reviewer.on_ask = lambda: setattr(
+        rig.ex, "settings", ExecutorSettings(move_s=0, approvals=after))
+    assert (await rig.run([click()])).status == "completed"

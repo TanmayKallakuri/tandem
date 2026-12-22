@@ -29,6 +29,22 @@ def test_claude_code_without_it_says_what_to_install() -> None:
     assert "tandem[cli]" in done.stdout, done.stderr
 
 
+def test_setup_and_doctor_know_it_is_missing() -> None:
+    done = _python("import asyncio\nfrom tandem import onboarding, __main__ as m\n"
+                   "onboarding._on_path = lambda: 'C:/somewhere/claude.exe'\n"
+                   "from tandem.ui.setup_window import plan_line\n"
+                   "real = onboarding.importlib.util.find_spec\n"
+                   "onboarding.importlib.util.find_spec = "
+                   "lambda n: None if n == 'claude_agent_sdk' else real(n)\n"
+                   "status = onboarding.plan_status(run=None)\n"
+                   "print(status.state.value, status.usable, plan_line(status))\n"
+                   "try:\n    asyncio.run(m._claude_ping('x'))\nexcept RuntimeError as exc:\n"
+                   "    print(exc)")
+    said = done.stdout.splitlines()
+    assert said[0].startswith("no_sdk False") and "tandem[cli]" in said[0], done.stderr
+    assert "tandem[cli]" in said[1]
+
+
 def test_a_plain_install_does_not_pull_it_or_qts_web_browser() -> None:
     project = tomllib.loads((Path(__file__).parents[2] / "pyproject.toml").read_text("utf-8"))
     needs = [d.split("==")[0].lower() for d in project["project"]["dependencies"]]

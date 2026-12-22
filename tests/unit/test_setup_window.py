@@ -325,6 +325,12 @@ async def test_approvals_open_on_what_is_set_and_save_what_is_picked(now):
     assert w.changes()["", "approvals"] == "watch" and not w.ask_first.isChecked()
 
 
+async def test_saving_does_not_undo_what_was_picked_in_the_tray_meanwhile():
+    w = await PC().open(APPROVALS, replace(Config(), approvals="watch"))
+    w.show_approvals("ask")
+    assert w.ask_first.isChecked() and w.changes()["", "approvals"] == "ask"
+
+
 def test_going_ahead_says_how_long_a_big_step_is_shown():
     assert "for 4 seconds" in sw.watch_line(4.0) and "seconds" not in sw.watch_line(0)
 

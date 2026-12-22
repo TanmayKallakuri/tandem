@@ -144,6 +144,7 @@ class ReviewCard:
     secondary: str  # keeps it with you
     waits: bool  # True: never proceeds without an answer
     waiting: str = "Waits for you"
+    watched: bool = False  # touching the mouse or a key pauses Claude: nothing to click
 
 
 def one_line(text: str) -> str:
@@ -189,6 +190,7 @@ def review_card(review: Review, step: str, *, hears: bool = False) -> ReviewCard
         primary="Go now",
         secondary="Stop",
         waits=False,
+        watched=review.watched,
     )
 
 
@@ -200,7 +202,9 @@ def countdown_caption(card: ReviewCard, remaining_s: float | None, *, held: bool
     if held:
         return "Held while you read"
     secs = math.ceil(max(remaining_s, 0.0))
-    return f"Continuing in {secs}s" if secs > 0 else "Continuing"
+    if secs <= 0:
+        return "Continuing"
+    return f"Continuing in {secs}s" + (". Touch the mouse to pause." if card.watched else "")
 
 
 def blocked_notice(reason: str) -> tuple[str, str]:

@@ -65,6 +65,8 @@ except ModuleNotFoundError as exc:
     if exc.name != "claude_agent_sdk":
         raise
     HAS_SDK = False  # an API key doesn't need it; see connect()
+NO_SDK = ('This tandem was installed without Claude Code support. Install "tandem[cli]", or use '
+          'an API key in Setup.')
 
 log = logging.getLogger(__name__)
 
@@ -703,8 +705,7 @@ class Brain:
                 self._s = _Session()
             if self._client is None:
                 if not HAS_SDK:
-                    raise RuntimeError('This tandem was installed without Claude Code support. '
-                                       'Install "tandem[cli]", or use an API key in Setup.')
+                    raise RuntimeError(NO_SDK)
                 client = ClaudeSDKClient(options=self._options())
                 await client.connect()
                 self._client = client

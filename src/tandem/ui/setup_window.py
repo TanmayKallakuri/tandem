@@ -124,6 +124,9 @@ def plan_line(status: PlanStatus | None) -> str:
         return "Claude Code isn't signed in on this PC yet."
     if status.state is PlanState.MISSING:
         return "This needs Claude Code, which isn't on this PC."
+    if status.state is PlanState.NO_SDK:
+        return ("This tandem was installed without Claude Code support. Use an API key, or "
+                "install tandem[cli].")
     return "Claude Code didn't say whether it's signed in."
 
 
@@ -418,19 +421,24 @@ class SetupWindow(QWidget):
         self._approval_ways = QButtonGroup(self)
         for choice in (self.ask_first, self.go_ahead):
             self._approval_ways.addButton(choice)
-        (self.go_ahead if self._saved.approvals == "watch" else self.ask_first).setChecked(True)
+        self.show_approvals(self._saved.approvals)
         col.addWidget(self.ask_first)
         col.addSpacing(12)
         col.addWidget(self.go_ahead)
         col.addSpacing(22)
-        col.addWidget(Text("Either way, you can stop Claude at any moment: move the mouse, press "
-                           "Esc twice or, with voice on, say \u201cstop\u201d.", 15))
+        col.addWidget(Text("While Claude is working, move the mouse or press a key to pause it. "
+                           "Esc twice, the Stop button or, with voice on, saying "
+                           "\u201cstop\u201d ends the task.", 15))
         col.addSpacing(10)
         col.addWidget(Text("What it has already sent, bought or deleted may not come back, so "
                            "stay at the screen if you let it go ahead. Passwords, PINs and card "
                            "numbers are always yours to type.", 13, role="text_2"))
         col.addStretch(1)
         return page
+
+    def show_approvals(self, approvals: str) -> None:
+        """Also when it is changed from the tray meanwhile: saving must not change it back."""
+        (self.go_ahead if approvals == "watch" else self.ask_first).setChecked(True)
 
     def _voice(self) -> QWidget:
         page, col = _column()

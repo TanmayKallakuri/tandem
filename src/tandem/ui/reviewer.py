@@ -39,7 +39,7 @@ Choice = Literal["primary", "secondary"]
 MIN_AFTER_HOLD_S = 1.5
 # A countdown that runs out while someone is talking waits this long for the words: turning
 # "stop" into text takes a moment. No longer, or a noisy room would hold it for good.
-HEAR_OUT_S = 5.0
+HEAR_OUT_S = 8.0
 
 
 @dataclass
@@ -187,6 +187,15 @@ class QtReviewer:
         with self._lock:
             pending = self._pending
         if pending is None:
+            return False
+        self._resolve_threadsafe(pending, ReviewDecision.CANCEL)
+        return True
+
+    def drop_countdown(self) -> bool:
+        """Turn down a step that would go ahead by itself. True if there was one."""
+        with self._lock:
+            pending = self._pending
+        if pending is None or pending.countdown is None:
             return False
         self._resolve_threadsafe(pending, ReviewDecision.CANCEL)
         return True

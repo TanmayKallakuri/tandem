@@ -25,10 +25,11 @@ instead. The tray menu shows which one you got.
     what's about to happen: sending a message, submitting a form, deleting something. Those
     run after a few seconds unless you stop them. Paying, buying, permanently deleting,
     running or pasting terminal commands and using the Run dialog wait until you approve.
-  - **Go ahead, I'm watching.** Nothing waits for a click. Ordinary steps, sending included,
-    just happen. Before the ones that would have needed your approval you see a card for a
-    few seconds, and then they happen too unless you stop them. If you say "stop" while the
-    card counts down, it holds until your words are understood.
+  - **Go ahead, I'm watching.** Nothing waits for your approval. Ordinary steps, sending
+    included, just happen. Before the ones that would have needed your approval you see a
+    card for a few seconds, and then they happen too unless you stop them: touch the mouse,
+    press a key such as Esc, or say "stop" or "no". If you're speaking when the time runs out, Claude
+    holds on for a few seconds more to hear you out.
 
   The card always says what is really there, such as the button's own name, and then what
   Claude says about it.
@@ -71,7 +72,8 @@ guides you through the next step.
 
 Follow-ups keep their context, so you can say *"now attach it to a reply to my
 landlord"* afterwards. Tell it how you like things done ("always use my work account")
-and it shows you the note, then remembers it once you approve.
+and it shows you the note, then remembers it once you approve (or, if you told it to go
+ahead without asking, unless you stop it).
 
 ## Talk to it
 
@@ -86,8 +88,8 @@ tray menu. Then:
 - **Outside those few seconds, the rest of the room is ignored**: people talking, music, a
   video playing.
 - **Some words work any time**, no wake word needed: "stop", "hold on" or "pause",
-  "continue". When a review card is showing, "no" cancels it, and "yes" or "go ahead"
-  lets an ordinary step run. A card that waits for your approval, like a payment, needs a
+  "continue". When a review card is showing, anything that sounds like a no cancels it ("no",
+  "wait, wait", "don't send that"), and "yes" or "go ahead" lets an ordinary step run. A card that waits for your approval, like a payment, needs a
   click or *"Hey Claude, yes"*, so a stray "yes" in the room doesn't count. A recording that
   says the whole phrase would, so turn voice off if that worries you.
 - **It stays quiet.** "Listening." is the only thing it says out loud. Results, questions and
@@ -142,15 +144,15 @@ py -3.13 -m venv .venv
 The first start opens a short setup window. You choose there:
 
 - **Your API key.** Paste it there. tandem checks it with a free request and saves it in
-  Windows Credential Manager, never in a file. `tandem set-api-key` does the same from a
-  terminal, and `tandem set-api-key --remove` deletes it.
+  Windows Credential Manager, never in a file. `.venv\Scripts\tandem set-api-key` does the
+  same from a terminal, and with `--remove` it deletes the key.
 - **Whether it asks before big steps**, or goes ahead while you watch.
 - **Whether to talk to it.** Pick your microphone, watch it react to your voice, and see
   whether your processor or your graphics card will do the listening.
 - **A first small task**, so you can see how it moves and how to take over.
 
-You can skip any of it, and open it again any time with **Setup…** in the tray menu or
-`tandem setup`. If something seems off, `tandem doctor --claude` checks the screen, UI
+You can skip any of it, and open it again any time with **Setup…** in the tray menu. If
+something seems off, `.venv\Scripts\tandem doctor --claude` checks the screen, UI
 Automation and Claude.
 
 Try a run that changes nothing first:

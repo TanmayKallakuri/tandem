@@ -65,6 +65,7 @@ class PlanState(Enum):
     OTHER = "other"  # Claude Code is signed in, but with something that isn't a plan
     SIGNED_OUT = "signed_out"
     MISSING = "missing"  # no Claude Code on this PC
+    NO_SDK = "no_sdk"  # tandem was installed without what it takes to run Claude Code
     UNKNOWN = "unknown"  # it didn't answer
 
 
@@ -114,6 +115,8 @@ def plan_status(run: Callable[..., Any] = subprocess.run) -> PlanStatus:
     """Ask Claude Code whether someone is signed in. Blocking (under a second); never raises.
 
     The answer also holds the account's email and organisation: neither is read or logged."""
+    if importlib.util.find_spec("claude_agent_sdk") is None:
+        return PlanStatus(PlanState.NO_SDK)
     exe = find_claude()
     if exe is None:
         return PlanStatus(PlanState.MISSING)

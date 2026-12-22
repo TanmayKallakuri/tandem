@@ -38,7 +38,7 @@ class Surface:
 
 def make_app(*, running=False) -> App:
     app = App.__new__(App)
-    app.cfg = SimpleNamespace(dry_run=False, monitor=0, voice=VoiceConfig())
+    app.cfg = SimpleNamespace(dry_run=False, monitor=0, voice=VoiceConfig(), approvals="ask")
     app.control = Control()
     app.surface = app.qt_surface = Surface()
     app.screen = SimpleNamespace(select_monitor=lambda m: None)
@@ -159,6 +159,75 @@ def test_only_a_yes_meant_for_claude_approves_a_payment(text, awake, want):
     assert pressed == want
 
 
+@pytest.mark.parametrize("verdict", [Verdict.REVIEW, Verdict.APPROVE])
+@pytest.mark.parametrize("text", ["no no no", "wait wait", "Wait, wait!", "stop don't",
+                                  "don't buy it", "Don\u2019t send that", "please not that one",
+                                  "hang on a minute", "hey that is wrong"])
+def test_anything_that_sounds_like_a_no_stops_the_step(text, verdict):
+    app, pressed = voice_app(asked_ago=5.0, verdict=verdict)
+    app.on_utterance(text, time.monotonic() - 1.0)
+    assert pressed == ["secondary"]
+
+
+@pytest.mark.parametrize(("text", "asked_ago", "verdict"), [
+    ("open my notes", 5.0, Verdict.REVIEW),  # no "no" in it
+    ("don't buy it", 0.5, Verdict.REVIEW),  # said before the card went up
+    ("don't buy it", 40.0, Verdict.REVIEW),  # an old card, and not said to Claude
+    ("I'm not done yet", 5.0, Verdict.HANDOFF),  # their own turn: nothing to refuse
+])
+def test_other_talk_does_not_answer_the_card(text, asked_ago, verdict):
+    app, pressed = voice_app(asked_ago=asked_ago, verdict=verdict)
+    app.on_utterance(text, time.monotonic() - 1.0)
+    assert pressed == []
+
+
+@pytest.mark.parametrize(("spoke_ago", "verdict", "approvals", "want"), [
+    (3.0, Verdict.REVIEW, "watch", ["secondary"]),  # they saw it coming
+    (3.0, Verdict.REVIEW, "ask", []),  # there, moving to the card holds it
+    (3.0, Verdict.HANDOFF, "watch", []),
+    (30.0, Verdict.REVIEW, "watch", []),  # about something else by now
+])
+def test_a_no_that_began_just_before_the_card(spoke_ago, verdict, approvals, want):
+    app, pressed = voice_app(asked_ago=1.0, verdict=verdict)
+    app.cfg.approvals = approvals
+    app.on_utterance("no no no", time.monotonic() - spoke_ago)
+    assert pressed == want
+
+
+@pytest.mark.parametrize("counting", [True, False])
+def test_the_first_esc_already_stops_a_step_from_going_ahead(counting):
+    app, _ = voice_app(asked_ago=1.0)
+    app.task = SimpleNamespace(done=lambda: False)
+    app.qt_reviewer.drop_countdown = lambda: counting
+    app.on_esc_once()
+    assert app.surface.notes[-1].startswith("Skipped") is counting
+    assert "Esc again" in app.surface.notes[-1]
+
+
+async def test_a_no_with_a_correction_does_both():
+    app, pressed = voice_app(asked_ago=5.0, awake=True)
+    app.loop, app.task = asyncio.get_running_loop(), SimpleNamespace(done=lambda: False)
+    steered = []
+
+    async def steer(text, *_):
+        steered.append(text)
+
+    app._steer_or_start = steer
+    app.on_utterance("don't send it, change the date first", time.monotonic() - 1.0)
+    await asyncio.sleep(0)
+    assert pressed == ["secondary"] and steered == ["don't send it, change the date first"]
+
+
+@pytest.mark.parametrize("how", ["mouse", "voice"])
+def test_taking_over_takes_away_a_card_that_would_go_ahead(how):
+    app, _ = voice_app(asked_ago=5.0, awake=True)
+    app.task, dropped = SimpleNamespace(done=lambda: False), []
+    app.watchdog = SimpleNamespace(disarm=lambda: None)
+    app.qt_reviewer.drop_countdown = lambda: dropped.append(1)
+    app.on_takeover("mouse") if how == "mouse" else app.on_utterance("pause", time.monotonic())
+    assert app.control.paused and dropped == [1]
+
+
 def test_wake_acknowledgement_is_not_a_control_word():
     app = make_app()
     said = []
@@ -198,7 +267,8 @@ def local_app(*, on_run):
     """An idle app whose fast lane drives the real _run_local_actions."""
     app = make_app()
     app.real_driver = SimpleNamespace(release_all=lambda: None)
-    app.qt_reviewer = SimpleNamespace(pending=False, cancel_pending=lambda: None)
+    app.qt_reviewer = SimpleNamespace(pending=False, cancel_pending=lambda: None,
+                                      drop_countdown=lambda: None)
     app.screen = SimpleNamespace(select_monitor=lambda m: None,
                                  wait_settled=lambda **kw: (None, None))
     app.inspector = SimpleNamespace(foreground_hwnd=lambda: 1)
@@ -394,7 +464,7 @@ def talking_app(*, running):
     """An app that can be spoken to, whose requests end in ``started``."""
     app = make_app(running=running)
     app.real_driver = SimpleNamespace(release_all=lambda: None)
-    app.qt_reviewer = SimpleNamespace(pending=False)
+    app.qt_reviewer = SimpleNamespace(pending=False, drop_countdown=lambda: None)
     app.loop = SimpleNamespace(create_task=asyncio.ensure_future)
     app.started = []
     app.start_task = lambda text, speed=None: app.started.append(text)

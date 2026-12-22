@@ -77,6 +77,7 @@ SHORT_HOP_PX = 900.0
 MIN_GLIDE_S = 0.017
 
 
+NOTE_SHOWN_S = 4.0  # a note Claude wants to keep is always shown, however short reviews are
 HOVER_S = 0.15  # for a page to react to the pointer being back
 
 
@@ -257,7 +258,8 @@ class Executor:
             glide_from = time.monotonic()
 
         in_front, target, foreground = await self._judged(step, screen_pt)
-        review = self._eased(self.guardian.review_step(step, target, foreground))
+        judged = self.guardian.review_step(step, target, foreground)
+        review = self._eased(judged)
         rest = (await self._pointer() if review.verdict is not Verdict.ALLOW
                 and not act.uses_keyboard_focus(step) else None)
         if self.control.halt.is_set():  # don't ask about a step that won't run
@@ -272,7 +274,7 @@ class Executor:
             return gate
         if review.verdict is not Verdict.ALLOW:
             changed = await self._changed_since(step, start_pt, screen_pt, rest,
-                                                in_front, target, review)
+                                                in_front, target, judged, review.watched)
             if self.control.halt.is_set():
                 done.append(StepResult(i, step, False, "not run: the user took control"))
                 return _HALTED
@@ -391,13 +393,15 @@ class Executor:
 
     async def _changed_since(
         self, step: Action, start_pt: Point | None, screen_pt: Point | None,
-        rest: Point | None, in_front: int, target: TargetInfo | None, review: Review,
+        rest: Point | None, in_front: int, target: TargetInfo | None, judged: Review,
+        watched: bool,
     ) -> str:
         """What is different from when the card went up, or "". They agreed to this step on
         that control: not to whatever has taken its place since."""
         # Their hand may still be leaving the card, so the mouse moving means nothing yet. A
         # click or a key does: they changed their mind.
-        self.watch.arm(moves=False)
+        if not watched:
+            self.watch.arm(moves=False)
         try:
             if not await self._out_of_the_way(start_pt, screen_pt):  # the card is larger
                 return "tandem's own controls came to cover that point"
@@ -414,12 +418,12 @@ class Executor:
         finally:
             if self.control.halt.is_set():
                 self.watch.disarm()
-            else:
+            elif not watched:
                 self.watch.arm()
         if now_front != in_front:
             return "another window came to the front"
-        now = self._eased(self.guardian.review_step(step, now_target, now_foreground))
-        if _identity(now_target) != _identity(target) or now.verdict is not review.verdict:
+        now = self.guardian.review_step(step, now_target, now_foreground)
+        if _identity(now_target) != _identity(target) or now.verdict is not judged.verdict:
             return "what this step acts on changed"
         return ""
 
@@ -446,7 +450,7 @@ class Executor:
         to tell Claude."""
         if self.control.halt.is_set():
             return "The user has control right now; nothing was done."
-        gate = await self._gate(self._eased(review), desc)
+        gate = await self._gate(self._eased(review), desc, at_least_s=NOTE_SHOWN_S)
         return None if gate is None else gate.message
 
     async def _context(
@@ -481,10 +485,12 @@ class Executor:
             if review.verdict is Verdict.REVIEW:
                 return replace(review, verdict=Verdict.ALLOW)
             if review.verdict is Verdict.APPROVE:
-                return replace(review, verdict=Verdict.REVIEW)
+                return replace(review, verdict=Verdict.REVIEW, watched=True)
         return review
 
-    async def _gate(self, review: Review, desc: str) -> BatchOutcome | None:
+    async def _gate(
+        self, review: Review, desc: str, *, at_least_s: float = 0.0
+    ) -> BatchOutcome | None:
         if review.verdict is Verdict.ALLOW:
             return None
         if review.verdict is Verdict.BLOCK:
@@ -494,23 +500,31 @@ class Executor:
                 "this part and why.",
             )
         # Review, approval and hand-off all need the user's mouse: stop treating it as a
-        # takeover until they have answered.
-        self.watch.disarm()
+        # takeover until they have answered. Someone who only watches has nothing to answer:
+        # for them, touching the mouse or a key still means stop.
+        if not review.watched:
+            self.watch.disarm()
         state = (SessionState.WAITING if review.verdict is Verdict.HANDOFF
                  else SessionState.REVIEWING)
         self.surface.set_state(state, review.reason)
         try:
-            countdown = (self.settings.review_countdown_s
+            countdown = (max(self.settings.review_countdown_s, at_least_s)
                          if review.verdict is Verdict.REVIEW else 0.0)
             decision = await self.reviewer.ask(review, desc, countdown_s=countdown)
         finally:
-            if not self.control.halt.is_set():
+            if not review.watched and not self.control.halt.is_set():
                 self.watch.arm()
         if self.control.stopped:
             return BatchOutcome("interrupted", "The user pressed Stop.")
         if self.control.halt.is_set():
             # They took the wheel while the review was open: whatever they clicked, the
             # step must not run under their hands.
+            if review.watched:  # there is no other way for them to say no with the mouse
+                return BatchOutcome(
+                    "interrupted",
+                    f"The user took control when this step was shown ({review.reason}). Take "
+                    "that as a no: don't try it again unless they say so. If the task needs it, "
+                    "ask them.")
             return BatchOutcome("interrupted",
                                 "The user took control while this step was waiting for review.")
         if decision is ReviewDecision.CANCEL:

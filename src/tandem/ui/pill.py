@@ -313,7 +313,7 @@ class Pill(QWidget):
         self._countdown = countdown
         self._card_locked = False
         self._card_token = next(self._tokens)
-        if self._card_hovered and countdown is not None:
+        if self._card_hovered and countdown is not None and not card.watched:
             countdown.hold(time.monotonic())
         self._set_baton()
         self._arrive()
@@ -454,6 +454,8 @@ class Pill(QWidget):
         if self._card is not None:
             specs = [("secondary", self._card.secondary, "quiet", ""),
                      ("primary", self._card.primary, "primary", "")]
+            if self._card.watched:
+                specs = specs[:1]  # reaching for anything pauses Claude already
         elif self._state is SessionState.PAUSED:
             # Stop keeps its place at the right: reaching for it is what paused the task.
             specs = [("resume", "Resume", "primary", ""), ("stop", "Stop", "quiet", "stop")]
@@ -560,7 +562,7 @@ class Pill(QWidget):
         if inside == self._card_hovered:
             return
         self._card_hovered = inside
-        if self._countdown is not None:
+        if self._countdown is not None and not (self._card is not None and self._card.watched):
             now = time.monotonic()
             if inside:
                 self._countdown.hold(now)

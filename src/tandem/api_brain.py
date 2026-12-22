@@ -1290,8 +1290,8 @@ def _final_reply(turn: Turn) -> tuple[str, bool]:
 def friendly_error(exc: BaseException) -> str:
     """A sentence the user can act on, never a stack trace."""
     if isinstance(exc, (anthropic.AuthenticationError, MissingKeyError)):
-        return ("The Anthropic API key is missing or was rejected. Add a valid one in Setup, "
-                "or with `tandem set-api-key`.")
+        return ("The Anthropic API key is missing or was rejected. Right-click tandem's icon next "
+                "to the clock, choose Setup and add a valid one.")
     if isinstance(exc, anthropic.PermissionDeniedError):
         return "That API key isn't allowed to use this model."
     if isinstance(exc, anthropic.APIStatusError):

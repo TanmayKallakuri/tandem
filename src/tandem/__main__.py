@@ -73,14 +73,16 @@ def _doctor(with_claude: bool) -> int:
 
 
 async def _claude_ping(model: str) -> str:
+    from .brain import CLI_ARGS, HAS_SDK, NO_SDK, PLAN_ENV
+
+    if not HAS_SDK:
+        raise RuntimeError(NO_SDK)
     from claude_agent_sdk import (
         AssistantMessage,
         ClaudeAgentOptions,
         ClaudeSDKClient,
         TextBlock,
     )
-
-    from .brain import CLI_ARGS, PLAN_ENV
 
     opts = ClaudeAgentOptions(tools=[], setting_sources=[], strict_mcp_config=True,
                               system_prompt="Reply with exactly one word.", model=model,
