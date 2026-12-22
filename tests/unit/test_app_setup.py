@@ -105,6 +105,25 @@ async def test_a_new_key_swaps_the_brain_and_closes_the_old_one(rig):
     assert await apply(rig) == "" and rig.app.brain.warmed == 1  # nothing changed: left alone
 
 
+@pytest.mark.parametrize(("backend", "uses_login"), [("auto", True), ("api", False)])
+async def test_a_browser_login_comes_before_a_stored_key(rig, monkeypatch, backend, uses_login):
+    login = app_mod.Login(1)
+    monkeypatch.setattr(app_mod, "saved_login", lambda: login)
+    rig.key, rig.saved = KEY, Config(backend=backend)
+    assert await apply(rig) == ""
+    assert rig.app.brain.key == (login if uses_login else KEY)
+
+
+async def test_logging_in_again_or_out_swaps_the_brain(rig, monkeypatch):
+    seen = []
+    for login in (app_mod.Login(1), app_mod.Login(1), app_mod.Login(2), None):
+        monkeypatch.setattr(app_mod, "saved_login", lambda login=login: login)
+        assert await apply(rig) == ""
+        seen.append(rig.app.brain)
+    assert seen[0] is seen[1] and seen[1] is not seen[2]
+    assert seen[3].key is None and not rig.app.has_claude and seen[2].closed == 1
+
+
 async def test_choosing_the_plan_ignores_the_stored_key(rig):
     rig.app._key = rig.key = KEY
     rig.saved = Config(backend="cli")

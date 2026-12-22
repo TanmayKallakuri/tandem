@@ -1,8 +1,8 @@
 """The setup window: what tandem does, how it reaches Claude, whether you want to talk to
 it, and a first small task.
 
-An ordinary window on purpose: signing in happens in the person's own terminal, so they
-need to switch away and find this again. It opens by itself the first time, and later from
+An ordinary window on purpose: logging in happens in the browser, so they need to switch
+away and find this again. It opens by itself the first time, and later from
 "Setup…" in the tray menu or ``tandem setup``.
 
 It only draws and asks. What it learns and writes goes through ``tandem.onboarding``; what
@@ -30,6 +30,7 @@ from PySide6.QtGui import (
     QShowEvent,
 )
 from PySide6.QtWidgets import (
+    QApplication,
     QButtonGroup,
     QHBoxLayout,
     QLabel,
@@ -42,6 +43,7 @@ from PySide6.QtWidgets import (
 
 from tandem import onboarding
 from tandem.config import Config
+from tandem.login import BrowserLogin, LoginResult, log_out, saved_login
 from tandem.onboarding import Changes, Hearing, KeyCheck, Mic, PlanState, PlanStatus
 from tandem.ui import native, theme, wording
 from tandem.ui.setup_parts import Button, Choice, Glyph, Picker, Road, TaskRow, VoiceLine
@@ -57,6 +59,8 @@ WELCOME, CLAUDE, APPROVALS, VOICE, TRY, DONE = range(6)
 LOOK_AT_IT_S = 3.0  # let them see the result of the first task before we're back
 CLAUDE_CODE_URL = "https://claude.com/claude-code"
 CONSOLE_URL = "https://platform.claude.com/keys/api-keys"
+BILLING_URL = "https://platform.claude.com/spending/billing"
+PLAN_CREDITS_URL = "https://platform.claude.com/docs/en/about-claude/api-credits-for-subscribers"
 
 TASKS = (
     "Open Notepad and write a haiku about Mondays",
@@ -72,6 +76,19 @@ KEY_PROBLEMS = {
     KeyCheck.FAILED: "Something went wrong while checking the key. Nothing was saved. "
                      "Try again in a minute.",
 }
+
+
+LOGIN_PROBLEMS = {
+    LoginResult.CANCELLED: "",
+    LoginResult.TIMED_OUT: "Nobody finished logging in within five minutes. Try again when "
+                           "you're ready.",
+    LoginResult.OFFLINE: "Couldn't download Anthropic's login tool. Check your connection and "
+                         "try again.",
+    LoginResult.FAILED: "The login didn't finish. Try again, or use an API key instead.",
+}
+LOGIN_REFUSED = ("You logged in, but Anthropic refused tandem's test request, so tandem logged "
+                 "out again. Check in the Claude Console that your account can use the API.")
+LOGIN_STAYS = "The login couldn't be deleted from this PC. Try again in a moment."
 
 
 class SetupHost(Protocol):
@@ -91,6 +108,10 @@ def _key_stored() -> bool:
     return credentials.read_stored_key() is not None
 
 
+def _logged_in() -> bool:
+    return saved_login() is not None
+
+
 @dataclass(frozen=True)
 class SetupServices:
     """Everything the window asks of this PC, replaceable in tests."""
@@ -100,6 +121,10 @@ class SetupServices:
     key_stored: Callable[[], bool] = _key_stored
     env_key: Callable[[], bool] = onboarding.env_key
     store_key: Callable[[str], bool] = credentials.store_key
+    logged_in: Callable[[], bool] = _logged_in
+    login: Callable[[], BrowserLogin] = BrowserLogin
+    check_login: Callable[[], Awaitable[KeyCheck]] = onboarding.check_login
+    log_out: Callable[[], bool] = log_out
     mics: Callable[[], list[Mic]] = onboarding.current_mics
     hearing: Callable[[], Hearing] = onboarding.hearing
     model_ready: Callable[[Hearing], bool] = onboarding.speech_model_ready
@@ -220,13 +245,17 @@ class SetupWindow(QWidget):
         self._plan: PlanStatus | None = None
         self._checking_plan = False
         self._checking_key = False
+        self._login_problem = ""
         self._saving = False
         self._trying = False
         self._is_closed = False
         self._key_stored = False  # in Credential Manager on this PC
         self._env_key = False  # they set backend = "api" and use ANTHROPIC_API_KEY
         self._replacing = False  # entering another one; the old one stays until it's checked
-        self._new_key = False  # stored here, but the app hasn't been told yet
+        self._logged_in = False  # to a Claude Console account, in the browser
+        self._login: BrowserLogin | None = None  # one that is going on
+        self._logging_out = False
+        self._untold = False  # a key or login changed here and the app doesn't know yet
         self._hearing: Hearing | None = None
         self._model_ready = True
         self._mics_listed = False
@@ -313,19 +342,19 @@ class SetupWindow(QWidget):
         self._offer_plan = self._saved.backend == "cli"
         col.addWidget(Text("How should tandem reach Claude?" if self._offer_plan else
                            "Connect tandem to Claude", 27, bold=True, display=True))
-        col.addSpacing(20)
+        col.addSpacing(8)
+        self.about_paying = Text(
+            "You pay Anthropic for what tandem uses, from a Claude Console account. A Claude "
+            "subscription doesn't cover that by itself, but Max, Ultra and Team plans include "
+            "monthly API credits you can claim for it.", 15, role="text_2", width=COL)
         self.use_plan = Choice("My Claude plan", plan_line(None), COL)
-        self.use_key = Choice(
-            "An Anthropic API key",
-            "Faster: Claude starts moving while it's still writing. You pay Anthropic for what "
-            "you use.", COL)
-        self.about_key = Text("tandem uses the Claude API with a key of your own, and you pay "
-                              "Anthropic for what you use. You can make a key in the Claude "
-                              "Console.", 15, role="text_2", width=COL)
+        self.use_login = Choice("Log in with your browser",
+                                "Opens Anthropic's login page. There's nothing to copy.", COL)
+        self.use_key = Choice("Use an API key", "Paste a key you made in the Claude Console.", COL)
         self._brains = QButtonGroup(self)
-        for choice in (self.use_plan, self.use_key):
+        for choice in (self.use_plan, self.use_login, self.use_key):
             self._brains.addButton(choice)
-        self.use_plan.toggled.connect(self._sync_claude)
+            choice.toggled.connect(self._sync_claude)
 
         self.sign_in = QWidget()
         inner = QVBoxLayout(self.sign_in)
@@ -357,9 +386,36 @@ class SetupWindow(QWidget):
         more.addStretch(1)
         inner.addLayout(more)
 
+        self.login_box = QWidget()
+        inner = QVBoxLayout(self.login_box)
+        inner.setContentsMargins(46, 12, 0, 0)
+        inner.setSpacing(8)
+        self.login_note = Text(px=13, role="text_2", width=COL - 46)
+        self.log_in = Button("Log in", primary=True)
+        self.log_in.clicked.connect(self.start_login)
+        self.copy_link = Button("Copy the link")
+        self.copy_link.clicked.connect(self._copy_link)
+        self.cancel_login = Button("Cancel")
+        self.cancel_login.clicked.connect(self._cancel_login)
+        self.add_credit = Button("Add credit")
+        self.add_credit.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(BILLING_URL)))
+        self.plan_credits = Button("Credits in Claude plans")
+        self.plan_credits.clicked.connect(
+            lambda: QDesktopServices.openUrl(QUrl(PLAN_CREDITS_URL)))
+        self.log_out = Button("Log out")
+        self.log_out.clicked.connect(self.end_login)
+        line = QHBoxLayout()
+        line.setSpacing(4)
+        for button in (self.log_in, self.copy_link, self.cancel_login, self.add_credit,
+                       self.plan_credits, self.log_out):
+            line.addWidget(button)
+        line.addStretch(1)
+        inner.addWidget(self.login_note)
+        inner.addLayout(line)
+
         self.key_box = QWidget()
         inner = QVBoxLayout(self.key_box)
-        inner.setContentsMargins(46 if self._offer_plan else 0, 12, 0, 0)
+        inner.setContentsMargins(46, 12, 0, 0)
         inner.setSpacing(8)
         self.key = QLineEdit()
         self.key.setEchoMode(QLineEdit.EchoMode.Password)
@@ -393,16 +449,22 @@ class SetupWindow(QWidget):
         inner.addLayout(under)
 
         if self._offer_plan:
+            self.about_paying.setParent(page)
+            self.about_paying.hide()
+            col.addSpacing(12)
             col.addWidget(self.use_plan)
             col.addWidget(self.sign_in)
             col.addSpacing(12)
-            col.addWidget(self.use_key)
         else:
-            for w in (self.use_plan, self.sign_in, self.use_key):
+            for w in (self.use_plan, self.sign_in):
                 w.setParent(page)
                 w.hide()
-            col.addWidget(self.about_key)
-        self.about_key.setVisible(not self._offer_plan)
+            col.addWidget(self.about_paying)
+            col.addSpacing(20)
+        col.addWidget(self.use_login)
+        col.addWidget(self.login_box)
+        col.addSpacing(12)
+        col.addWidget(self.use_key)
         col.addWidget(self.key_box)
         col.addStretch(1)
         return page
@@ -537,8 +599,12 @@ class SetupWindow(QWidget):
     async def _look_around(self) -> None:
         self._key_stored = await asyncio.to_thread(self._do.key_stored)
         self._env_key = self._saved.backend == "api" and self._do.env_key()
+        self._logged_in = await asyncio.to_thread(self._do.logged_in)
         if self._brains.checkedButton() is None:
-            (self.use_plan if self._offer_plan else self.use_key).setChecked(True)
+            has_key = self._key_stored or self._env_key
+            (self.use_plan if self._offer_plan else
+             self.use_key if self._saved.backend == "api" or (has_key and not self._logged_in)
+             else self.use_login).setChecked(True)
         self._sync_claude()
         if self._offer_plan:
             self.check_plan()
@@ -596,6 +662,8 @@ class SetupWindow(QWidget):
     # ------------------------------------------------------------------ Claude
 
     def _claude_ready(self) -> bool:
+        if self.use_login.isChecked():
+            return self._logged_in and self._login is None and not self._logging_out
         if self.use_key.isChecked():
             # Something typed but not checked yet is not what "Next" would use.
             return (self._key_stored or self._env_key) and not self.key.text().strip()
@@ -636,6 +704,7 @@ class SetupWindow(QWidget):
         self.check_again.setText("Checking…" if self._checking_plan else "Check again")
         self.check_again.setEnabled(not self._checking_plan)
 
+        self._sync_login()
         self.key_box.setVisible(self.use_key.isChecked())
         entering = self._replacing or not (self._key_stored or self._env_key)
         for w in (self.key, self.save_key_button):
@@ -646,13 +715,102 @@ class SetupWindow(QWidget):
         self.save_key_button.setEnabled(bool(self.key.text().strip()) and not self._checking_key)
         self.save_key_button.setText("Checking…" if self._checking_key else "Check and save")
         if not entering:
-            self._note_key("A key is saved in Windows Credential Manager on this PC."
-                           if self._key_stored else
-                           "tandem uses the key in your ANTHROPIC_API_KEY variable.")
+            self._note_key(("A key is saved in Windows Credential Manager on this PC."
+                            if self._key_stored else
+                            "tandem uses the key in your ANTHROPIC_API_KEY variable.")
+                           + (" When you save, tandem logs out of the account you logged in to "
+                              "in the browser." if self._logged_in else ""))
         elif not self.key_note.text() or self.key.text():
             self._note_key("tandem checks it with a free request and keeps it in Windows "
                            "Credential Manager, never in a file.")
         self._sync_next()
+
+    def _sync_login(self) -> None:
+        going, there = self._login, self._logged_in
+        self.login_box.setVisible(self.use_login.isChecked())
+        self.log_in.setVisible(going is None and not there)
+        self.copy_link.setVisible(going is not None)
+        self.copy_link.setEnabled(going is not None and bool(going.page))
+        self.cancel_login.setVisible(going is not None)
+        for button in (self.add_credit, self.plan_credits, self.log_out):
+            button.setVisible(going is None and there)
+        self.log_out.setEnabled(not self._logging_out)
+        if going is not None:
+            self._note_login("Finish in your browser. tandem notices by itself. If no page "
+                             "opened, copy the link into your browser." if going.page else
+                             "Opening Anthropic's login page…")
+        elif there:
+            self._note_login("You're logged in on this PC. A new account needs credit before "
+                             "Claude can start.")
+        elif not self._login_problem:
+            self._note_login("You log in on Anthropic's own page, so tandem never sees your "
+                             "password. The login stays in your user folder on this PC.")
+        else:
+            self._note_login(self._login_problem, "danger")
+
+    def _note_login(self, text: str, role: str = "text_2") -> None:
+        self.login_note.setText(text)
+        self.login_note.set_role(role)
+
+    def start_login(self) -> None:
+        if self._login is None and not self._logging_out:
+            self._login, self._login_problem = self._do.login(), ""
+            self.copy_link.setText("Copy the link")
+            self._sync_claude()
+            self.setFocus(Qt.FocusReason.OtherFocusReason)  # as in save_key
+            self._spawn(self._log_in(self._login))
+
+    async def _log_in(self, login: BrowserLogin) -> None:
+        problem = LOGIN_PROBLEMS[LoginResult.FAILED]
+        try:
+            attempt = asyncio.ensure_future(asyncio.to_thread(login.run))
+            while not attempt.done():
+                await asyncio.wait({attempt}, timeout=0.3)
+                self._sync_login()  # the link is there after a moment
+            result = attempt.result()
+            problem = LOGIN_PROBLEMS.get(result, "")
+            if result is LoginResult.OK:
+                self._untold = True
+                if await self._do.check_login() is KeyCheck.REJECTED:
+                    problem = LOGIN_REFUSED
+                    await asyncio.to_thread(self._do.log_out)
+        except Exception as exc:
+            log.warning("logging in failed: %s", type(exc).__name__)
+        finally:
+            self._login = None
+        self._logged_in = await asyncio.to_thread(self._do.logged_in)
+        self._login_problem = problem
+        self._sync_claude()
+        QApplication.alert(self)  # they are in the browser: blink in the taskbar
+        if self._logged_in:
+            self.next.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def _cancel_login(self) -> None:
+        if self._login is not None:
+            self._login.cancel()
+
+    def _copy_link(self) -> None:
+        if self._login is not None and self._login.page:
+            QGuiApplication.clipboard().setText(self._login.page)
+            self.copy_link.setText("Copied")
+
+    def end_login(self) -> None:
+        if self._login is None and not self._logging_out:
+            self._logging_out = True
+            self._sync_claude()
+            self._spawn(self._log_out())
+
+    async def _log_out(self) -> bool:
+        gone = False
+        try:
+            gone = await asyncio.to_thread(self._do.log_out)
+        finally:
+            self._logging_out = False
+            self._untold = True
+            self._logged_in = not gone
+            self._login_problem = "" if gone else LOGIN_STAYS
+            self._sync_claude()
+        return gone
 
     def _note_key(self, text: str, role: str = "text_2") -> None:
         self.key_note.setText(text)
@@ -683,12 +841,12 @@ class SetupWindow(QWidget):
             if result is not KeyCheck.OK:
                 problem = KEY_PROBLEMS[result]
             else:
-                before = self._new_key
-                self._new_key = True  # before it is written: they may close the window now
+                before = self._untold
+                self._untold = True  # before it is written: they may close the window now
                 if await asyncio.to_thread(self._do.store_key, key):
                     self._key_stored, self._replacing, problem = True, False, ""
                 else:
-                    self._new_key = before
+                    self._untold = before
         except Exception as exc:
             log.warning("saving the API key failed: %s", type(exc).__name__)
             problem = KEY_PROBLEMS[KeyCheck.FAILED]
@@ -776,12 +934,13 @@ class SetupWindow(QWidget):
 
     def _brain_change(self) -> Changes:
         return {("", "backend"): onboarding.brain_setting(
-            "key" if self.use_key.isChecked() else "plan", now=self._saved.backend)}
+            "key" if self.use_key.isChecked() else
+            "login" if self.use_login.isChecked() else "plan", now=self._saved.backend)}
 
     def unsaved(self) -> Changes:
-        """What the app still has to be told once the window is closed. A key that was saved
-        here must not lie around to be billed from the next start on, unannounced."""
-        return self._brain_change() if self._new_key else {}
+        """What the app still has to be told once the window is closed. A key or login that
+        was saved here must not lie around to be billed from the next start on, unannounced."""
+        return self._brain_change() if self._untold else {}
 
     def changes(self) -> Changes:
         talk = self.talk.isChecked()
@@ -796,7 +955,11 @@ class SetupWindow(QWidget):
         self.line.stop()
         self._meter.close()  # before voice mode opens the same microphone
         try:
-            problem = await self._host.apply_setup(self.changes())
+            # One way to Claude at a time, so nobody has to wonder which account pays.
+            if self.use_key.isChecked() and self._logged_in and not await self._log_out():
+                problem = LOGIN_STAYS
+            else:
+                problem = await self._host.apply_setup(self.changes())
         except Exception as exc:
             log.exception("applying the setup failed")
             problem = f"Couldn't switch to these settings ({type(exc).__name__})."
@@ -807,7 +970,7 @@ class SetupWindow(QWidget):
             self._sync_next()
             self._say_problem(problem)
             return
-        self._new_key = False
+        self._untold = False
         self._do.mark_done()
         self._show_page(TRY)
 
@@ -837,7 +1000,7 @@ class SetupWindow(QWidget):
 
     # ------------------------------------------------------------------ plumbing
 
-    def _spawn(self, work: Coroutine[Any, Any, None]) -> None:
+    def _spawn(self, work: Coroutine[Any, Any, object]) -> None:
         async def guarded() -> None:
             try:
                 await work
@@ -911,6 +1074,7 @@ class SetupWindow(QWidget):
             self._is_closed = True
             self.line.stop()
             self._meter.shutdown()
+            self._cancel_login()
             if self._claude_ready():
                 self._do.mark_done()  # tandem can work as it is: don't ask again
             for task in list(self._tasks):

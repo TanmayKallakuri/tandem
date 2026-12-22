@@ -3,9 +3,9 @@
 The window (``ui/setup_window.py``) only draws and asks. Everything it learns or writes
 comes through here, so it can be tested without a screen, a microphone or an account.
 
-tandem has no Claude sign-in of its own; it asks for an Anthropic API key. Only somebody who
-wrote ``backend = "cli"`` in their settings also sees their own Claude Code sign-in here, and
-tandem only ever asks the CLI whether there is one.
+People log in to their Claude Console account in the browser (``tandem.login``) or paste an
+API key. Only somebody who wrote ``backend = "cli"`` in their settings also sees their own
+Claude Code sign-in here, and tandem only ever asks the CLI whether there is one.
 """
 
 from __future__ import annotations
@@ -29,6 +29,7 @@ from typing import Any
 import anthropic
 
 from .config import ConfigError, config_dir, from_dict
+from .login import saved_login
 
 log = logging.getLogger(__name__)
 
@@ -158,17 +159,37 @@ async def check_key(key: str, client_factory: Callable[..., Any] | None = None) 
     key = key.strip()
     if not key.startswith(KEY_PREFIX) or not key.isascii() or not key.isprintable():
         return KeyCheck.MALFORMED
+    return await _try_client({"api_key": key}, client_factory)
+
+
+async def check_login(client_factory: Callable[..., Any] | None = None) -> KeyCheck:
+    """The same free request with the browser login on this PC."""
+    login = saved_login()
+    if login is None:
+        return KeyCheck.REJECTED
+    try:
+        options = login.client_options()
+    except anthropic.CredentialsError as exc:
+        log.warning("%s", exc)
+        return KeyCheck.FAILED
+    return await _try_client(options, client_factory)
+
+
+async def _try_client(options: dict[str, Any],
+                      client_factory: Callable[..., Any] | None) -> KeyCheck:
     client = (client_factory or anthropic.AsyncAnthropic)(
-        api_key=key, max_retries=0, timeout=15.0)
+        **options, max_retries=0, timeout=15.0)
     try:
         await client.models.list(limit=1)
         return KeyCheck.OK
     except (anthropic.AuthenticationError, anthropic.PermissionDeniedError):
         return KeyCheck.REJECTED
-    except anthropic.APIConnectionError:
+    except anthropic.APIConnectionError:  # before the next line: renewing a login raises both
         return KeyCheck.OFFLINE
+    except (anthropic.CredentialsError, anthropic.WorkloadIdentityError):
+        return KeyCheck.REJECTED
     except Exception as exc:
-        log.warning("checking the API key failed: %s", type(exc).__name__)
+        log.warning("checking the way to Claude failed: %s", type(exc).__name__)
         return KeyCheck.FAILED
     finally:
         with contextlib.suppress(Exception):
@@ -370,9 +391,11 @@ def save_settings(changes: Changes) -> None:
 
 
 def brain_setting(choice: str, *, now: str) -> str:
-    """The ``backend`` value for a choice of "plan" or "key", given the one there is.
+    """The ``backend`` value for a choice of "plan", "login" or "key", given the one there is.
 
     "api" stays if the person wrote it themselves: it means their key too."""
+    if choice == "login":
+        return "auto"
     if choice == "key":
         return now if now == "api" else "auto"
     return "cli"
