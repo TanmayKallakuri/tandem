@@ -687,7 +687,9 @@ def test_voice_notices_do_not_keep_popping_up(monkeypatch):
     assert notice("wake")
     app.control.begin_task()
     app.control.takeover("esc")
-    assert app.control.paused and not notice("wake")
+    assert app.control.paused and notice("wake")  # the task is over: nothing to protect
+    app.task = SimpleNamespace(done=lambda: False)
+    assert not notice("wake")
 
 
 async def test_listening_does_not_end_a_local_action():

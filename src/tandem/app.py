@@ -912,7 +912,8 @@ class App:
             self._show_listening("Listening…")
 
     def on_voice_notice(self, kind: str) -> None:
-        if self._closing or self.control.paused or self.qt_reviewer.pending:
+        paused = self.running and self.control.paused
+        if self._closing or paused or self.qt_reviewer.pending:
             return  # the pill has something more important to say
         now = time.monotonic()
         every = {"loading": LOADING_EVERY_S, "behind": BEHIND_EVERY_S}.get(kind, 0.0)
