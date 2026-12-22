@@ -174,7 +174,6 @@ class App:
         self.setup: SetupWindow | None = None
         self.speed_tip = SpeedTip()
         self.speed_card: SpeedCard | None = None
-        self._speeds_since = 0.0  # time.monotonic() when that card came up
         self._applying: asyncio.Task[str] | None = None  # settings being saved and switched to
         self._settling: asyncio.Task[None] | None = None  # what setup left when it closed
         self.tray_server: TrayServer | None = None  # only the tandem in the tray has one
@@ -296,6 +295,7 @@ class App:
         if self.running or self._local_running:  # it would land in front of Claude's work
             self.surface.narrate("Finish or stop the current task first")
             return
+        self._drop_speeds()
         if self.setup is None:
             self.setup = SetupWindow(self, self.cfg)
             self.setup.closed.connect(self._setup_closed)
@@ -414,12 +414,18 @@ class App:
 
     def set_speed(self, speed: Speed) -> None:
         """From the tray or the card about speeds. Holds from the next task on."""
-        self.cfg = replace(self.cfg, speed=speed)
+        self._use_speed(speed)
         self.composer.set_speed(speed)
         self.speed_tip.done()
-        if self.speed_card is not None:
-            self.speed_card.show_speed(speed)
         self._save({("", "speed"): speed})
+
+    def _use_speed(self, speed: Speed) -> None:
+        """Until tandem quits. Picked in the composer, that is all."""
+        if speed != self.cfg.speed:
+            self.cfg = replace(self.cfg, speed=speed)
+            self.speed_tip.done()  # they know there are others
+            if self.speed_card is not None:
+                self.speed_card.show_speed(speed)
 
     def _save(self, changes: Changes) -> None:
         try:
@@ -460,6 +466,8 @@ class App:
         """One more request is finished. After a few, say once that there are other speeds."""
         if self.on_task_done is not None:  # "tandem run": a single task
             return
+        if self.cfg.speed != "fastest":
+            self.speed_tip.done()  # their settings say so: they know
         self.speed_tip.count()
         if self.speed_tip.due:
             self.loop.call_later(SPEEDS_AFTER_S, self._show_speeds)
@@ -473,18 +481,21 @@ class App:
         card.picked.connect(self.set_speed)
         card.closed.connect(self._speeds_closed)
         card.present()
-        self._speeds_since = time.monotonic()
+        self.loop.call_later(SPEEDS_SEEN_S, self._speeds_seen, card)
+
+    def _speeds_seen(self, card: SpeedCard) -> None:
+        if self.speed_card is card:
+            self.speed_tip.done()
 
     def _speeds_closed(self) -> None:
-        self.speed_tip.done()
+        if not self._closing:  # quitting closes it too: that isn't an answer
+            self.speed_tip.done()
         self._drop_speeds()
 
     def _drop_speeds(self) -> None:
-        """Out of the way of the next request. If they hardly saw it, it comes back once."""
+        """Out of the way of whatever comes next. If they hardly saw it, it comes back."""
         if self.speed_card is not None:
             card, self.speed_card = self.speed_card, None
-            if time.monotonic() - self._speeds_since >= SPEEDS_SEEN_S:
-                self.speed_tip.done()
             card.hide()
             card.deleteLater()
 
@@ -496,6 +507,7 @@ class App:
         if self.composer.isVisible():
             self.composer.dismiss()
             return
+        self._drop_speeds()
         if self.running:
             # Hotkey mid-task = "hold on, I want to add something": pause, then resume
             # when the composer is submitted or dismissed.
@@ -515,10 +527,11 @@ class App:
             self.tray.showMessage("tandem", f"Hotkey {self.cfg.hotkey} is taken ({message}). "
                                   "Click the tray icon to start a task.")
 
-    def on_submit(self, text: str, speed: str) -> None:
+    def on_submit(self, text: str, speed: Speed) -> None:
         text = text.strip()
         if not text or self._closing:
             return
+        self._use_speed(speed)
         if self.running:
             self.surface.narrate(f"Noted: {text[:80]}")
             self.loop.create_task(self._steer_or_start(text, speed, self._interrupts))
@@ -722,9 +735,6 @@ class App:
         result: TaskResult | None = None
         try:
             await self.brain.set_speed(speed)
-            self.cfg = self.brain.cfg
-            if speed != "fastest":
-                self.speed_tip.done()  # they know
             result = await self.brain.run_task(text)
             if result is not None and not result.stopped:
                 self._command_done()

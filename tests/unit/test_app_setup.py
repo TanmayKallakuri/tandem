@@ -164,7 +164,8 @@ async def test_a_task_does_not_undo_a_change_of_approvals(rig):
     rig.app.watchdog = SimpleNamespace(set_session_active=lambda on: None, disarm=lambda: None)
     rig.app.loop, rig.app.on_task_done = asyncio.get_running_loop(), None
     await rig.app._run("hello", "careful")
-    assert (rig.app.cfg.approvals, rig.app.cfg.speed) == ("watch", "careful")
+    assert rig.app.cfg.approvals == rig.app.brain.cfg.approvals == "watch"
+    assert rig.app.brain.cfg.speed == "careful"
 
 
 def test_an_open_setup_window_follows_the_tray(rig):

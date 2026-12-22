@@ -101,10 +101,10 @@ def rig(monkeypatch):
         app.speed_card.hide()
 
 
-async def ask(rig, times=1, speed=None):
+async def ask(rig, times=1):
     rig.app.loop = asyncio.get_running_loop()
     for _ in range(times):
-        await rig.app._submit("do something", speed)
+        await rig.app._submit("do something")
         await rig.app.task
         await asyncio.sleep(0.02)
 
@@ -129,9 +129,35 @@ async def test_the_card_makes_way_for_the_next_command_and_comes_back_if_unseen(
     first = rig.app.speed_card
     await ask(rig)
     assert not first.isVisible() and rig.app.speed_card not in (None, first)
-    rig.app._speeds_since -= app_mod.SPEEDS_SEEN_S  # up long enough to have been read
+    assert not rig.app.speed_tip.told
+
+
+async def test_a_card_that_was_up_for_a_while_counts_as_seen(rig, monkeypatch):
+    monkeypatch.setattr(app_mod, "SPEEDS_SEEN_S", 0.0)
+    await ask(rig, TELL_AFTER)
+    await asyncio.sleep(0.02)
+    assert rig.app.speed_card.isVisible() and SpeedTip().told  # saved while it is still up
     await ask(rig)
-    assert rig.app.speed_card is None and rig.app.speed_tip.told
+    assert rig.app.speed_card is None
+
+
+async def test_quitting_is_not_an_answer(rig):
+    await ask(rig, TELL_AFTER)
+    rig.app._closing = True
+    rig.app.speed_card.close()  # what Qt does when tandem quits
+    assert not rig.app.speed_tip.told
+
+
+@pytest.mark.parametrize("what", ["on_hotkey", "open_setup"])
+async def test_the_card_makes_way_for_other_windows(rig, what, monkeypatch):
+    await ask(rig, TELL_AFTER)
+    card, seen = rig.app.speed_card, []
+    rig.app.composer.open = lambda: seen.append(card.isVisible())
+    monkeypatch.setattr(app_mod, "SetupWindow", lambda *_: SimpleNamespace(
+        closed=SimpleNamespace(connect=lambda slot: None),
+        begin=lambda: seen.append(card.isVisible())))
+    getattr(rig.app, what)()
+    assert seen == [False] and rig.app.speed_card is None
 
 
 @pytest.mark.parametrize("busy", ["running", "setup", "composer", "closing"])
@@ -150,11 +176,37 @@ async def test_the_card_waits_for_a_quiet_moment(rig, busy):
     assert rig.app.speed_card is None and rig.app.speed_tip.due
 
 
-async def test_whoever_picks_another_speed_is_not_told(rig):
-    await ask(rig, 1, "careful")
-    assert rig.app.speed_tip.told
+async def test_whoever_picks_another_speed_in_the_composer_is_not_told(rig):
+    rig.app.loop = asyncio.get_running_loop()
+    rig.app.on_submit("do something", "careful")
+    assert rig.app.speed_tip.told and rig.app.cfg.speed == "careful"
+    assert rig.saved == []  # only until tandem quits
+
+
+async def test_whoever_set_another_speed_in_the_settings_is_not_told(rig):
+    rig.app.cfg = replace(rig.app.cfg, speed="careful")
     await ask(rig, TELL_AFTER)
-    assert rig.app.speed_card is None
+    assert rig.app.speed_card is None and rig.app.speed_tip.told
+
+
+async def test_a_speed_picked_while_a_task_starts_is_kept(rig):
+    async def slow(speed):
+        rig.app.set_speed("careful")
+
+    rig.app.brain.set_speed = slow
+    await ask(rig)
+    assert rig.app.cfg.speed == "careful"
+
+
+async def test_a_speed_picked_for_an_instant_command_holds(rig):
+    async def handle(text, **_):
+        return SimpleNamespace(handled=True, ok=True, summary="Opened", elapsed_ms=1.0)
+
+    rig.app.loop = asyncio.get_running_loop()
+    rig.app.fast_lane = SimpleNamespace(try_handle=handle)
+    rig.app.on_submit("open Spotify", "default")
+    await asyncio.sleep(0.02)
+    assert rig.app.cfg.speed == "default"
 
 
 @pytest.mark.parametrize("result", [TaskResult(False, "Stopped", stopped=True), None,
@@ -168,8 +220,9 @@ async def test_only_finished_commands_count(rig, result):
 
 async def test_a_single_task_from_the_command_line_does_not_count(rig):
     rig.app.on_task_done = lambda result: None
+    rig.app.cfg = replace(rig.app.cfg, speed="careful")  # --speed careful
     await ask(rig)
-    assert rig.app.speed_tip.commands == 0
+    assert rig.app.speed_tip.commands == 0 and not rig.app.speed_tip.told
 
 
 @pytest.mark.parametrize(("ok", "mid_task", "counts"), [

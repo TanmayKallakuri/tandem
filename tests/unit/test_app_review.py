@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -15,10 +16,10 @@ pytest.importorskip("PySide6")
 from tandem import app as app_mod
 from tandem import fastlane
 from tandem.app import App
+from tandem.config import Config
 from tandem.contracts import SessionState, Verdict
 from tandem.control import Control
 from tandem.tips import SpeedTip
-from tandem.voice.config import VoiceConfig
 from tandem.voice.intents import IntentKind, classify
 from tandem.watchdog import WatchLogic
 
@@ -41,7 +42,7 @@ class Surface:
 
 def make_app(*, running=False) -> App:
     app = App.__new__(App)
-    app.cfg = SimpleNamespace(dry_run=False, monitor=0, voice=VoiceConfig(), approvals="ask")
+    app.cfg = Config()
     app.control = Control()
     app.surface = app.qt_surface = Surface()
     app.watchdog = SimpleNamespace(set_session_active=lambda on: None, arm=lambda: None,
@@ -62,7 +63,7 @@ def make_app(*, running=False) -> App:
     app._closing = False
     app.setup, app._retired, app._live = None, set(), True
     app._applying = app._settling = app.tray_server = None
-    app.speed_tip, app.speed_card, app._speeds_since = SpeedTip(), None, 0.0
+    app.speed_tip, app.speed_card = SpeedTip(), None
     app.on_task_done = None
     return app
 
@@ -197,7 +198,7 @@ def test_other_talk_does_not_answer_the_card(text, asked_ago, verdict):
 ])
 def test_a_no_that_began_just_before_the_card(spoke_ago, verdict, approvals, want):
     app, pressed = voice_app(asked_ago=1.0, verdict=verdict)
-    app.cfg.approvals = approvals
+    app.cfg = replace(app.cfg, approvals=approvals)
     app.on_utterance("no no no", time.monotonic() - spoke_ago)
     assert pressed == want
 
