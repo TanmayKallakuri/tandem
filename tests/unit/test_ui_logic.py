@@ -570,8 +570,8 @@ def test_pill_buttons_follow_state(qapp) -> None:  # type: ignore[no-untyped-def
     pill.close()
 
 
-def _click(pill, button_id: str) -> None:  # type: ignore[no-untyped-def]
-    """A real press and release in the middle of a button."""
+def _click(pill, button_id: str, between=lambda: None) -> None:  # type: ignore[no-untyped-def]
+    """A real press and release in the middle of a button; ``between`` happens while it's held."""
     from PySide6.QtCore import QEvent, Qt
     from PySide6.QtGui import QMouseEvent
 
@@ -580,6 +580,7 @@ def _click(pill, button_id: str) -> None:  # type: ignore[no-untyped-def]
     left, none = Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton
     plain = Qt.KeyboardModifier.NoModifier
     pill.mousePressEvent(QMouseEvent(QEvent.Type.MouseButtonPress, at, at, left, left, plain))
+    between()
     pill.mouseReleaseEvent(QMouseEvent(QEvent.Type.MouseButtonRelease, at, at, left, none, plain))
 
 
@@ -617,6 +618,58 @@ def test_a_click_meant_for_stop_never_says_yes(qapp) -> None:  # type: ignore[no
     pill._buttons_t0 -= 1  # a second later both answer
     _click(pill, "resume")
     assert got == ["secondary", "stop", "resume"]
+    pill.set_state(SessionState.IDLE)
+    pill.close()
+
+
+def test_a_press_held_across_a_new_card_answers_neither(qapp) -> None:  # type: ignore[no-untyped-def]
+    pill = _pill(qapp)
+    got: list[str] = []
+    card = lambda why: wording.review_card(Review(Verdict.APPROVE, why), "click Pay")  # noqa: E731
+    pill.show_review(card("pays $40"), None)
+    pill._buttons_t0 -= 1
+    pill.decided.connect(got.append)
+
+    def swap() -> None:
+        pill.show_review(card("pays $4,000"), None)
+        got.clear()  # what the old card said on its way out isn't the question here
+
+    _click(pill, "primary", between=swap)
+    assert got == []
+    pill.set_state(SessionState.IDLE)
+    pill.close()
+
+
+def test_a_held_stop_survives_the_pause_it_causes(qapp) -> None:  # type: ignore[no-untyped-def]
+    pill = _pill(qapp)
+    seen: list[str] = []
+    pill.stop_clicked.connect(lambda: seen.append("stop"))
+    pill.set_state(SessionState.ACTING)
+    _click(pill, "stop", between=lambda: pill.set_state(SessionState.PAUSED))
+    assert seen == ["stop"]
+    pill.set_state(SessionState.IDLE)
+    pill.close()
+
+
+def test_a_yes_button_waits_again_after_the_pill_moves_or_comes_back(qapp) -> None:  # type: ignore[no-untyped-def]
+    pill = _pill(qapp)
+    seen: list[str] = []
+    pill.resume_clicked.connect(lambda: seen.append("resume"))
+    pill.set_state(SessionState.PAUSED)
+    pill._buttons_t0 -= 1
+    pill.set_screen(ScreenMap("t", "", (0, 0, 1280, 720), (0, 0, 1280, 680), (0.0, 0.0), 1.0),
+                    None)
+    _click(pill, "resume")
+    assert seen == []
+    pill._buttons_t0 -= 1
+    pill.set_state(SessionState.IDLE)
+    pill._finish_leave()
+    pill.set_state(SessionState.PAUSED)
+    _click(pill, "resume")
+    assert seen == []
+    pill._buttons_t0 -= 1
+    _click(pill, "resume")
+    assert seen == ["resume"]
     pill.set_state(SessionState.IDLE)
     pill.close()
 

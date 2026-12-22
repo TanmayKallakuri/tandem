@@ -220,7 +220,10 @@ class Pill(QWidget):
         wx, wy, ww, wh = self._map.work_logical()
         x = wx + (ww - CANVAS_W) / 2
         y = wy + EDGE_GAP if self._dock == "top" else wy + wh - CANVAS_H - EDGE_GAP
+        before = self.geometry()
         self.setGeometry(round(x), round(y), int(CANVAS_W), int(CANVAS_H))
+        if self.geometry() != before:
+            self._hold_yes()
         self.geometry_changed.emit()
 
     def step_aside_from(self, p: Point) -> bool:
@@ -388,6 +391,7 @@ class Pill(QWidget):
         self.hide()
         self._notice = None
         self._hover = self._pressed = None
+        self._buttons = []  # whatever comes next starts fresh
         self._card_hovered = False  # no leave event arrives for a hidden window
         self._dock = "bottom"  # the next task starts in the usual place
         self._place()
@@ -432,11 +436,17 @@ class Pill(QWidget):
         buttons = self._layout_buttons()
         if ([b.id for b in buttons] != [b.id for b in self._buttons]
                 or self._buttons_card is not self._card):
-            self._buttons_t0 = time.monotonic()
+            self._hold_yes()
             self._buttons_card = self._card
         self._buttons = buttons
         self._kick()
         self.update()
+
+    def _hold_yes(self) -> None:
+        """The buttons changed under the pointer: no click made for the old ones is a yes."""
+        self._buttons_t0 = time.monotonic()
+        if self._pressed in ("primary", "resume"):
+            self._pressed = None
 
     def _layout_buttons(self) -> list[_Button]:
         w, h = self._size_to
