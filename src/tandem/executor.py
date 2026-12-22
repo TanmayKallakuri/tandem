@@ -104,6 +104,15 @@ def _inside(p: Point, r: Rect) -> bool:
     return r[0] <= p[0] < r[2] and r[1] <= p[1] < r[3]
 
 
+def completed(done: list[StepResult], waits: list[Action]) -> BatchOutcome:
+    """The outcome of a batch that ran, except for ``waits`` at its very end."""
+    for step in waits:
+        done.append(StepResult(len(done), step, True, "skipped: tandem waits for the screen to "
+                                                      "settle after every act"))
+    note = f" (the last {len(waits)} wait step(s) were skipped)" if waits else ""
+    return BatchOutcome("completed", f"All {len(done)} steps ran.{note}", done)
+
+
 class Executor:
     def __init__(
         self,
@@ -179,13 +188,8 @@ class Executor:
         last = len(steps)
         while last > 1 and steps[last - 1].name == "wait":
             last -= 1
-        skipped_waits = len(steps) - last
         try:
-            for i, step in enumerate(steps):
-                if i >= last:
-                    done.append(StepResult(i, step, True, "skipped: tandem waits for the "
-                                                          "screen to settle after every act"))
-                    continue
+            for i, step in enumerate(steps[:last]):
                 if self.control.halt.is_set() or self.control.epoch != epoch:
                     return self._halted(done, i, len(steps))
                 outcome = await self._run_step(frame, i, step, done)
@@ -193,9 +197,7 @@ class Executor:
                     return self._halted(done, i + 1, len(steps))
                 if outcome is not None:
                     return outcome
-            note = (f" (the last {skipped_waits} wait step(s) were skipped)"
-                    if skipped_waits else "")
-            return BatchOutcome("completed", f"All {len(steps)} steps ran.{note}", done)
+            return completed(done, steps[last:])
         except asyncio.CancelledError:
             self._release()
             raise
@@ -224,9 +226,11 @@ class Executor:
     async def _run_step(
         self, frame: Frame, i: int, step: Action, done: list[StepResult],
         *, cut_off: Callable[[], bool] = lambda: False,
+        wait_over: Callable[[], bool] = lambda: False,
     ) -> BatchOutcome | None:
         """None = step done, carry on; _HALTED = the user took over mid-step; else the end.
-        ``cut_off``: the batch this step came from has been withdrawn, so don't start it."""
+        ``cut_off``: the batch this step came from has been withdrawn, so don't start it.
+        ``wait_over``: polled during a wait step; true once waiting longer serves nothing."""
         desc = step.describe()
         if step.name != "wait" and self.secure_desktop():
             wait_out = await self._wait_secure_desktop()
@@ -308,7 +312,7 @@ class Executor:
             x0, y0, x1, y1 = target.bounds  # show where the keystrokes are going
             self.surface.pulse(((x0 + x1) // 2, (y0 + y1) // 2), "type")
         try:
-            detail = await asyncio.to_thread(self._perform, step, screen_pt, start_pt)
+            detail = await asyncio.to_thread(self._perform, step, screen_pt, start_pt, wait_over)
         except InputCancelled:
             self._release()
             done.append(StepResult(i, step, False, "cut short: the user took control"))
@@ -561,7 +565,8 @@ class Executor:
 
     # ------------------------------------------------------------------ worker thread
 
-    def _perform(self, step: Action, p: Point | None, start: Point | None) -> str:
+    def _perform(self, step: Action, p: Point | None, start: Point | None,
+                 wait_over: Callable[[], bool] = lambda: False) -> str:
         d = self.driver
         name = step.name
         if name in _CLICK_BUTTON:
@@ -599,12 +604,13 @@ class Executor:
             return f"held {step.text} for {step.duration}s"
         if name == "wait":
             assert step.duration is not None
-            return self._wait(min(step.duration, max(self.settings.max_wait_s, 0.0)))
+            return self._wait(min(step.duration, max(self.settings.max_wait_s, 0.0)), wait_over)
         raise ValueError(f"unsupported action {name}")
 
-    def _wait(self, duration: float) -> str:
+    def _wait(self, duration: float, over: Callable[[], bool] = lambda: False) -> str:
         """Sleep up to ``duration``; with a probe, end early once the screen changed and then
-        stayed quiet for wait_quiet_s. Returns at once when control.halt is set."""
+        stayed quiet for wait_quiet_s, or once ``over`` says so. Returns at once when
+        control.halt is set."""
         halt = self.control.halt
         t0 = time.monotonic()
         probe = self.probe
@@ -618,7 +624,7 @@ class Executor:
             last = probe()
             changed = False
             quiet_since = t0
-            while not settled:
+            while not settled and not over():
                 left = deadline - time.monotonic()
                 if left <= 0 or halt.wait(min(self.wait_poll_s, left)):
                     break

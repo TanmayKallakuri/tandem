@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import dataclasses
 import json
 import threading
 import time
@@ -496,6 +497,45 @@ def test_pruning_drops_thinking_after_first_pruned_image_when_thinking_is_adapti
 
 def real_env(scripts: list[Any], **kw: Any) -> Env:
     return Env(scripts, real_executor=True, **kw)
+
+
+def _waits(env: Env) -> None:
+    """A screen where nothing moves, so that only the end of the batch can end a wait."""
+    ex = env.brain.executor
+    ex.settings = dataclasses.replace(ex.settings, max_wait_s=3.0)
+    ex.probe = lambda: b"still"
+
+
+async def _timed_batch(env: Env, chunks: list[Any]) -> float:
+    _waits(env)
+    env.client.messages.scripts.append(turn(e_tool(0, "t1", "act", chunks), stop="tool_use"))
+    env.client.messages.scripts.append(turn(e_text(0, "ok"), stop="end_turn"))
+    t0 = time.monotonic()
+    res = await env.brain.run_task("x")
+    assert res.ok, res.text
+    return time.monotonic() - t0
+
+
+async def test_a_streamed_wait_at_the_end_is_not_waited_out() -> None:
+    env = real_env([])  # the wait is under way before Claude has finished the batch
+    took = await _timed_batch(env, ['{"frame": 1, "actions": ["key Return", "wait 2"', 0.3, "]}"])
+    assert 0.3 <= took < 1.5
+    env = real_env([])  # ...or the whole batch arrives at once
+    took = await _timed_batch(env, ['{"frame": 1, "actions": ["key Return", "wait 2", "wait 2"]}'])
+    assert took < 1.2
+    assert "2 wait step(s) were skipped" in str(env.requests[-1]["messages"])
+
+
+async def test_a_streamed_wait_with_a_step_after_it_is_kept() -> None:
+    env = real_env([])
+    took = await _timed_batch(
+        env, ['{"frame": 1, "actions": ["key Return", "wait 0.8", ', 0.1, '"key Tab", "wait 2"]}'])
+    assert 0.8 <= took < 2.0 and env.driver.names() == ["key", "key"]
+
+
+async def test_a_streamed_batch_that_only_waits_does_wait() -> None:
+    took = await _timed_batch(real_env([]), ['{"frame": 1, "actions": ["wait 0.8", "wait 2"]}'])
+    assert 0.8 <= took < 2.0
 
 
 async def test_streamed_step_runs_before_the_tool_block_completes() -> None:

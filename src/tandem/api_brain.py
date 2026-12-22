@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import json
 import logging
 import math
@@ -393,6 +394,7 @@ class StreamedAct:
         self.final_input: dict[str, Any] | None = None
         self.started_at = 0.0
         self.closed = False  # close_input was called: the block completed
+        self.complete = False  # every step of the batch is in ``actions``
         self.cancelled = False  # nothing further may start or be queued
 
     async def feed(self, fragment: str) -> None:
@@ -452,13 +454,17 @@ class StreamedAct:
         done = self.done_steps
         epoch = control.epoch
         i = 0
+        skipped: list[Action] = []
         try:
             while True:
                 item = await self.queue.get()
                 if self.cancelled:
                     return BatchOutcome("interrupted", "The batch was cut off.", done)
                 if item is _END:
-                    return BatchOutcome("completed", f"All {i} steps ran.", done)
+                    return executor_mod.completed(done, skipped)
+                if isinstance(item, Action) and item.name == "wait" and self._ends_after(i):
+                    skipped.append(item)
+                    continue
                 if isinstance(item, _Bad):
                     ran = (f"steps 0..{i - 1} had already run and the rest were skipped"
                            if i else "nothing was run")
@@ -468,7 +474,8 @@ class StreamedAct:
                     return ex._halted(done, i, max(len(self.raw_items), i + 1))  # type: ignore[no-any-return]
                 self.under_way = (i, item)
                 outcome = await ex._run_step(cited.frame, i, item, done,
-                                             cut_off=lambda: self.cancelled)
+                                             cut_off=lambda: self.cancelled,
+                                             wait_over=functools.partial(self._ends_after, i))
                 self.under_way = None
                 if outcome is executor_mod._HALTED:
                     return ex._halted(done, i + 1, max(len(self.raw_items), i + 1))  # type: ignore[no-any-return]
@@ -481,6 +488,14 @@ class StreamedAct:
         finally:
             if control.halt.is_set() or self.cancelled:
                 ex._release()
+
+    def _ends_after(self, index: int) -> bool:
+        """Whether nothing but waits follows step ``index``. Waits at the end of a batch are
+        dead time, as in Executor.run: tandem waits for the screen before Claude's next look.
+        One that began while Claude was still writing ends once this turns true. A batch that
+        only waits does wait. Also called from the worker thread."""
+        return (index > 0 and self.complete and not self.bad_seen
+                and all(a.name == "wait" for a in self.actions[index + 1:]))
 
     async def close_input(self, final: dict[str, Any] | None, raw: str) -> None:
         """The tool_use block is complete: verify what was streamed, then let the runner end."""
@@ -512,6 +527,7 @@ class StreamedAct:
         assert isinstance(final, dict)
         for raw_item in final["actions"][n:]:  # anything the scanner had not surfaced yet
             self._enqueue(json.dumps(raw_item))
+        self.complete = True
         self.queue.put_nowait(_END)
 
     def _streamed_frame(self) -> Any:
