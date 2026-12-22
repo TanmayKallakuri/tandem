@@ -306,6 +306,7 @@ class Review:
     verdict: Verdict
     reason: str = ""
     watched: bool = False  # only shown, to someone who is watching: touching the mouse stops it
+    mail: bool = False  # waits because it sends an email: runs unasked for someone watching
 
 
 class ReviewDecision(Enum):

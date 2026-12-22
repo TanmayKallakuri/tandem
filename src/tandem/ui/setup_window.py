@@ -482,9 +482,9 @@ class SetupWindow(QWidget):
         col.addSpacing(20)
         self.ask_first = Choice(
             wording.APPROVALS["ask"],
-            "Before Claude sends, submits or deletes something, you see the step for a moment "
-            "and can stop it. Paying, buying, deleting for good and running commands wait "
-            "until you approve.", COL)
+            "Before Claude submits or deletes something or sends a chat message, you see the "
+            "step for a moment and can stop it. Sending an email, paying, buying, deleting for "
+            "good and running commands wait until you approve.", COL)
         self.go_ahead = Choice(wording.APPROVALS["watch"],
                                watch_line(self._saved.review_countdown_s), COL)
         self._approval_ways = QButtonGroup(self)

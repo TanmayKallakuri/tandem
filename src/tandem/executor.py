@@ -484,11 +484,11 @@ class Executor:
         return await asyncio.to_thread(self.inspector.target_at, pt), foreground
 
     def _eased(self, review: Review) -> Review:
-        """For someone who chose to watch instead of approving: ordinary steps run, and big
-        ones are only shown for a few seconds, which leaves time to say or press stop. What
-        is theirs to do, and what is never done, stays as it is."""
+        """For someone who chose to watch instead of approving: ordinary steps run, sending
+        an email included, and big ones are only shown for a few seconds, which leaves time to
+        say or press stop. What is theirs to do, and what is never done, stays as it is."""
         if self.settings.approvals == "watch":
-            if review.verdict is Verdict.REVIEW:
+            if review.verdict is Verdict.REVIEW or review.mail:
                 return replace(review, verdict=Verdict.ALLOW)
             if review.verdict is Verdict.APPROVE:
                 return replace(review, verdict=Verdict.REVIEW, watched=True)

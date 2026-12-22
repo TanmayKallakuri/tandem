@@ -301,17 +301,115 @@ def test_messaging_lists_configurable():
                    custom) is V.ALLOW
 
 
+# ------------------------------------------------------------------ sending an email waits
+
+
+SLACK, GMAIL = fg("slack.exe", "general - Slack"), fg("chrome.exe", "Inbox (3) - Gmail")
+OUTLOOK = fg("olk.exe", "Mail - Outlook")
+
+
+@pytest.mark.parametrize("where", [
+    OUTLOOK, GMAIL, fg("outlook.exe", "Lunch - Message (HTML)"),
+    fg("thunderbird.exe", "Write: Lunch"), fg("msedge.exe", "Inbox | Proton Mail"),
+    fg("firefox.exe", "Slack invite - Acme Mail"),
+    fg("chrome.exe", "Contact us - Example"),  # who knows what this page sends, and to whom
+])
+def test_a_send_button_waits_outside_chats(where):
+    r = G.review_step(click(), btn("Send", proc=where.process_name), where)
+    assert r.verdict is V.APPROVE and r.mail
+    for step in (Action("key", text="Return"), Action("key", text="space")):
+        assert verdict(step, btn("Send", proc=where.process_name), where) is V.APPROVE
+
+
+@pytest.mark.parametrize("where", [
+    SLACK, fg("whatsapp.exe", "WhatsApp"), fg("chrome.exe", "(2) WhatsApp - Google Chrome"),
+    fg("ms-teams.exe", "Chat | Sam | Microsoft Teams"),
+])
+def test_a_send_button_in_a_chat_keeps_its_countdown(where):
+    assert G.review_step(click(), btn("Send", proc=where.process_name), where) == Review(
+        V.REVIEW, G.review_step(click(), btn("Send", proc=where.process_name), where).reason)
+
+
+def test_a_send_button_is_judged_by_its_own_window_not_the_one_in_front():
+    other = btn("Send", proc="olk.exe", window_title="Lunch - Outlook")
+    assert verdict(click(), other, SLACK) is V.APPROVE
+    assert verdict(click(), btn("Send", proc="olk.exe"), SLACK) is V.APPROVE  # title unknown
+    tab = btn("Send", proc="chrome.exe", window_title="Compose - Gmail")
+    assert verdict(click(), tab, fg("chrome.exe", "WhatsApp")) is V.APPROVE
+    # Teams draws its page in another process, inside its own window.
+    teams = btn("Send", proc="msedgewebview2.exe", window_title="Chat | Microsoft Teams")
+    assert verdict(click(), teams, fg("ms-teams.exe", "Chat | Microsoft Teams")) is V.REVIEW
+
+
+@pytest.mark.parametrize("combo", ["ctrl+Return", "ctrl+Enter", "Control_L+kp_enter",
+                                   "ctrl+shift+Return", "alt+s", "Alt_L+S"])
+@pytest.mark.parametrize("where", [OUTLOOK, GMAIL])
+def test_the_shortcuts_that_send_an_email_wait(combo, where):
+    for name in ("key", "hold_key"):
+        r = G.review_step(Action(name, text=combo), edit("Message body"), where)
+        assert r.verdict is V.APPROVE and r.mail and "sends the email in" in r.reason
+
+
+def test_the_send_shortcuts_mean_nothing_elsewhere():
+    for where in (fg("winword.exe", "Mail merge.docx - Word"), fg("code.exe", "mail.py"),
+                  fg("chrome.exe", "Wikipedia")):
+        for combo in ("ctrl+Return", "alt+s"):
+            assert verdict(Action("key", text=combo), edit(), where) is V.ALLOW
+    assert verdict(Action("key", text="ctrl+s"), edit(), OUTLOOK) is V.ALLOW
+
+
+def test_writing_an_email_does_not_wait():
+    assert verdict(Action("type", text="Hi Sam, "), edit("Message body"), OUTLOOK) is V.ALLOW
+    # A new line only gets the countdown it always had: Gmail has a chat in it, too.
+    assert verdict(Action("type", text="Hi\nSam"), edit("Body"), GMAIL) is V.REVIEW
+
+
+def test_claudes_note_that_it_sends_an_email_waits_even_on_a_nameless_button():
+    step = click(review="Sends the email to Dana")
+    r = G.review_step(step, btn("", kind="ImageControl"), GMAIL)
+    assert r.verdict is V.APPROVE and r.mail and "Sends the email to Dana" in r.reason
+    assert verdict(step, None, GMAIL) is V.APPROVE
+    assert verdict(click(review="Sends the note to Alex"), btn("", proc="slack.exe"),
+                   SLACK) is V.REVIEW
+    assert verdict(click(review="Deletes the draft"), btn(""), GMAIL) is V.REVIEW
+
+
+def test_only_sending_counts_as_mail_when_something_bigger_waits_too():
+    """"mail" lets it run for someone who is watching, so it must not cover a payment."""
+    assert not G.review_step(click(review="Pays $40"), btn("Send"), OUTLOOK).mail
+    assert not G.review_step(click(), btn("Send $40"), GMAIL).mail
+    assert not G.review_step(click(review="Sends it"), btn("Pay now"), GMAIL).mail
+    assert not G.review_step(Action("key", text="ctrl+Return"), btn("Pay now"), GMAIL).mail
+    assert G.review_step(click(review="Sends it"), btn("Send"), GMAIL).mail
+    assert G.review_step(click(review="Archives it"), btn("Send"), GMAIL).mail
+
+
+def test_mail_lists_are_configurable():
+    custom = g(mail_processes=("foo.exe",), mail_titles=())
+    combo = Action("key", text="ctrl+Return")
+    assert verdict(combo, edit(), fg("foo.exe", "x"), custom) is V.APPROVE
+    assert verdict(combo, edit(), GMAIL, custom) is V.REVIEW  # still a messaging title
+
+
 # ------------------------------------------------------------------ rule 7
 
 
 @pytest.mark.parametrize("name,expected", [
-    ("Send", V.REVIEW),
-    ("send", V.REVIEW),
-    ("SEND", V.REVIEW),
-    ("Send (Ctrl+Enter)", V.REVIEW),
-    ("Send - Outlook", V.REVIEW),
-    ("Send: now", V.REVIEW),
-    ("  Send   ", V.REVIEW),
+    ("Send", V.APPROVE),
+    ("send", V.APPROVE),
+    ("SEND", V.APPROVE),
+    ("Send (Ctrl+Enter)", V.APPROVE),
+    ("Send - Outlook", V.APPROVE),
+    ("Send: now", V.APPROVE),
+    ("  Send   ", V.APPROVE),
+    ("Send anyway", V.APPROVE),
+    ("Schedule send", V.APPROVE),
+    ("Senden", V.APPROVE),
+    ("Envoyer", V.APPROVE),
+    ("More send options", V.REVIEW),
+    ("Undo send", V.REVIEW),
+    ("Don't send", V.REVIEW),
+    ("Send to Back", V.REVIEW),
     ("Delete draft", V.REVIEW),
     ("Reply all", V.REVIEW),
     ("Pay now", V.APPROVE),
@@ -333,18 +431,18 @@ def test_button_click_table(name, expected):
 
 def test_click_reason_names_control_and_app():
     r = G.review_step(click(), btn("Send"), fg())
-    assert r == Review(V.REVIEW, 'Clicking "Send" in Outlook')
+    assert r == Review(V.APPROVE, 'Clicking "Send" in Outlook', mail=True)
     r2 = G.review_step(click(), btn("Send (Ctrl+Enter)"), fg())
     assert r2.reason == 'Clicking "Send (Ctrl+Enter)" in Outlook'
 
 
 def test_all_click_names_checked():
     for n in ("left_click", "right_click", "middle_click", "double_click", "triple_click"):
-        assert verdict(Action(n, coordinate=(1, 1)), btn("Send")) is V.REVIEW  # type: ignore[arg-type]
+        assert verdict(Action(n, coordinate=(1, 1)), btn("Send")) is V.APPROVE  # type: ignore[arg-type]
     assert verdict(Action("scroll", coordinate=(1, 1), scroll_direction="down",
                           scroll_amount=1), btn("Send")) is V.ALLOW
     assert verdict(Action("left_click_drag", coordinate=(1, 1), start_coordinate=(0, 0)),
-                   btn("Send")) is V.REVIEW
+                   btn("Send")) is V.APPROVE
 
 
 @pytest.mark.parametrize("name", ["left_click", "right_click", "left_click_drag"])
@@ -405,13 +503,13 @@ def test_edit_named_send_to_not_matched():
 
 
 def test_custom_control_long_name_skipped_short_matched():
-    assert verdict(click(), btn("Send", kind="CustomControl")) is V.REVIEW
+    assert verdict(click(), btn("Send", kind="CustomControl")) is V.APPROVE
     assert verdict(click(), btn("Send the quarterly report now", kind="CustomControl")) is V.ALLOW
 
 
 def test_long_names_count_on_buttons_but_not_on_rows():
     name = "Send " + "x" * 40
-    assert verdict(click(), btn(name)) is V.REVIEW
+    assert verdict(click(), btn(name)) is V.APPROVE
     assert verdict(click(), btn(name, kind="ListItemControl")) is V.ALLOW
 
 
@@ -537,8 +635,8 @@ def test_claude_review_never_weakens_other_approvals():
 
 def test_the_rule_comes_before_what_claude_says():
     r = G.review_step(click(review="Only refreshes the page"), btn("Send"), fg())
-    assert r == Review(V.REVIEW, 'Clicking "Send" in Outlook. Claude says: Only refreshes '
-                                 "the page")
+    assert r == Review(V.APPROVE, 'Clicking "Send" in Outlook. Claude says: Only refreshes '
+                                  "the page", mail=True)
     r = G.review_step(Action("key", text="Return", review="Sends the note to Alex"), None,
                       fg("slack.exe", "Slack"))
     assert r == Review(V.REVIEW, "Enter will send this in Slack. "
@@ -730,8 +828,8 @@ def test_a_lone_carriage_return_is_an_enter():
     assert verdict(step, edit("Terminal"), fg("windowsterminal.exe", "pwsh")) is V.APPROVE
 
 
-@pytest.mark.parametrize(("name", "want"), [("Pay now", V.APPROVE), ("Send", V.REVIEW),
-                                            ("Canvas", V.ALLOW)])
+@pytest.mark.parametrize(("name", "want"), [("Pay now", V.APPROVE), ("Send", V.APPROVE),
+                                            ("Submit", V.REVIEW), ("Canvas", V.ALLOW)])
 def test_a_drag_that_ends_on_a_consequential_button_is_judged_like_a_click(name, want):
     step = Action("left_click_drag", start_coordinate=(1, 1), coordinate=(1, 1))
     assert verdict(step, btn(name)) is want

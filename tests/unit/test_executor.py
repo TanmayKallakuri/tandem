@@ -1189,6 +1189,20 @@ async def test_watching_ordinary_steps_run_without_a_card():
     assert rig.driver.names() == ["click"] and SessionState.REVIEWING not in rig.surface.states()
 
 
+async def test_watching_an_email_is_sent_without_a_card():
+    rig = watching(Review(Verdict.APPROVE, "sends it", mail=True))
+    out = await rig.run([click()])
+    assert out.status == "completed" and rig.reviewer.calls == []
+    assert rig.driver.names() == ["click"]
+
+
+async def test_asking_an_email_waits_without_a_countdown():
+    rig = Rig(Review(Verdict.APPROVE, "sends it", mail=True))
+    await rig.run([click()])
+    [(review, _step, countdown)] = rig.reviewer.calls
+    assert review.verdict is Verdict.APPROVE and countdown == 0
+
+
 async def test_watching_big_steps_show_a_countdown_instead_of_waiting():
     rig = watching(Review(Verdict.APPROVE, "pays"), review_countdown_s=7.5)
     out = await rig.run([click()])

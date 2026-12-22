@@ -9,6 +9,7 @@ a step stricter but never milder.
 
 from __future__ import annotations
 
+import dataclasses
 import re
 import unicodedata
 
@@ -43,6 +44,13 @@ _SPENDS = re.compile(
     r"|book(?:s|ing)|reserv(?:es?|ing)|plac(?:es?|ing) (?:\w+ ){0,2}(?:order|bid|bet)|orders"
     r"|subscri(?:bes?|bing|ption)|donat(?:es?|ing|ion)|transfers?|spends?)\b")
 
+# A button that sends something, and names with "send" in them that don't.
+_SENDS = re.compile(
+    r"\b(?:send(?:s|ing)?|senden|absenden|envoyer|enviar|invia|verzenden)\b")
+_SENDS_NOTHING = re.compile(
+    r"\b(?:(?:don ?t|do not|undo|cancel|stop) send(?:ing)?|send (?:to (?:back|bottom|background)"
+    r"|backwards?|options|receive|feedback)|(?:more )?send options)\b|^send to$")
+
 _TEXT_MODIFIERS = frozenset({"shift"})
 # Keys with a name that still write a character.
 _TEXT_KEYS = frozenset({
@@ -60,6 +68,13 @@ _SEND_COMBOS = frozenset(
     for enter in _ENTER_NAMES for mods in ((), ("ctrl",), ("control",))
 )
 
+# Where a window's title is the page's. A document called "Mail merge" is no mailbox.
+_BROWSERS = frozenset({
+    "chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe", "opera_gx.exe",
+    "vivaldi.exe", "arc.exe", "chromium.exe", "librewolf.exe", "waterfox.exe", "zen.exe",
+    "floorp.exe", "duckduckgo.exe", "comet.exe", "dia.exe", "applicationframehost.exe",
+    "msedgewebview2.exe", "",
+})
 _TERMINAL_PROCESSES = frozenset({
     "cmd.exe", "powershell.exe", "pwsh.exe", "windowsterminal.exe", "wt.exe", "conhost.exe",
     "openconsole.exe", "bash.exe", "wsl.exe", "mintty.exe", "alacritty.exe", "wezterm-gui.exe",
@@ -306,6 +321,8 @@ class Guardian:
         self._block = frozenset(p.lower() for p in cfg.block_processes)
         self._messaging_procs = frozenset(p.lower() for p in cfg.messaging_processes)
         self._messaging_titles = tuple(t.lower() for t in cfg.messaging_titles if t)
+        self._mail_procs = frozenset(p.lower() for p in cfg.mail_processes)
+        self._mail_titles = tuple(t.lower() for t in cfg.mail_titles if t)
         self._review_re = _compile_words(cfg.review_words)
         self._approve_re = _compile_words(cfg.approve_words)
 
@@ -318,6 +335,24 @@ class Guardian:
             return True
         title = foreground.window_title.lower() or foreground.name.lower()
         return any(t in title for t in self._messaging_titles)
+
+    def is_mail(self, foreground: TargetInfo) -> bool:
+        app = foreground.process_name.lower()
+        title = foreground.window_title.lower() or foreground.name.lower()
+        return app in self._mail_procs or (
+            app in _BROWSERS and any(t in title for t in self._mail_titles))
+
+    def _waits_to_send(self, what: str, target: TargetInfo | None,
+                       foreground: TargetInfo) -> bool:
+        """Whether ``what`` (squashed) sends something that should wait for a go-ahead. Only
+        what is surely a chat gets by with a countdown: webmail can have any title."""
+        if not _SENDS.search(what) or _SENDS_NOTHING.search(what):
+            return False
+        # The control's own window, which needn't be the one in front.
+        place = target if target is not None and target.window_title else foreground
+        same_app = target is None or target.process_name.lower() in (
+            "", place.process_name.lower())
+        return not (same_app and self.is_messaging(place) and not self.is_mail(place))
 
     def _own_foreground(self, foreground: TargetInfo) -> bool:
         return bool(self._own_pid and foreground.process_id == self._own_pid)
@@ -410,13 +445,15 @@ class Guardian:
 
         # 5. steps the user gets to see first
         rule = self._asking_rule(action, target, foreground)
-        note = self._claude_review(action, target)
+        note = self._claude_review(action, target, foreground)
         if note is None:
             return rule or Review(Verdict.ALLOW)
         # What is really there comes first: Claude's words may repeat what a web page told it.
         seen = rule.reason if rule else self._plainly(action, target, foreground)
-        asks = max(rule.verdict, note.verdict, key=_ASKING_ORDER.index) if rule else note.verdict
-        return Review(asks, f"{seen}. Claude says: {note.reason}")
+        both = [r for r in (rule, note) if r is not None]
+        asks = max((r.verdict for r in both), key=_ASKING_ORDER.index)
+        return Review(asks, f"{seen}. Claude says: {note.reason}",
+                      mail=all(r.mail for r in both if r.verdict is asks))
 
     @staticmethod
     def _plainly(action: Action, target: TargetInfo | None, foreground: TargetInfo) -> str:
@@ -429,9 +466,10 @@ class Guardian:
         on = f'"{_shown(target.name)}"' if target is not None and target.name.strip() else "a spot"
         return f"{verb} {on} in {_app_name(target, foreground)}"
 
-    def _claude_review(self, action: Action, target: TargetInfo | None) -> Review | None:
-        """Claude asked for a pause; words like "buy", or a price, make it wait for a
-        go-ahead."""
+    def _claude_review(self, action: Action, target: TargetInfo | None,
+                       foreground: TargetInfo) -> Review | None:
+        """Claude asked for a pause; words like "buy", a price or sending an email make it wait
+        for a go-ahead."""
         if not action.review:
             return None
         hay = _squash(action.review)
@@ -439,6 +477,8 @@ class Guardian:
         if (self._approve_re.search(hay) or _SPENDS.search(hay) or _AMOUNT.search(action.review)
                 or (tname and self._approve_re.search(tname))):
             return Review(Verdict.APPROVE, action.review)
+        if self._waits_to_send(hay, target, foreground):
+            return Review(Verdict.APPROVE, action.review, mail=True)
         return Review(Verdict.REVIEW, action.review)
 
     def _asking_rule(
@@ -450,7 +490,8 @@ class Guardian:
                              self._button_rule(action, target, foreground),
                              # last: on a tie, the reason that says more wins
                              self._unknown_field_rule(action, target, foreground)) if r is not None]
-        return max(found, key=lambda r: _ASKING_ORDER.index(r.verdict), default=None)
+        return max(found, key=lambda r: (_ASKING_ORDER.index(r.verdict), not r.mail),
+                   default=None)
 
     @staticmethod
     def _unknown_field_rule(action: Action, target: TargetInfo | None,
@@ -535,7 +576,13 @@ class Guardian:
         return None
 
     def _send_rule(self, action: Action, foreground: TargetInfo) -> Review | None:
-        """Enter in a messaging app sends the message (Shift+Enter is only a new line)."""
+        """Enter in a messaging app sends the message (Shift+Enter is only a new line). In an
+        email it is a new line too, and Ctrl+Enter or Alt+S sends."""
+        combo = _combo(action)
+        if self.is_mail(foreground) and (
+                combo == {"alt", "s"} or ("ctrl" in combo and combo & _ENTER_NAMES)):
+            return Review(Verdict.APPROVE, f"{_shown(action.text or '')} sends the email in "
+                                           f"{_app_name(foreground)}", mail=True)
         sends = _presses_enter(action) and (
             action.name == "type" or _parse_combo(action.text or "") in _SEND_COMBOS)
         if sends and self.is_messaging(foreground):
@@ -570,7 +617,10 @@ class Guardian:
             deal = _COMMITS.search(full) if _AMOUNT.search(target.name) else None
             if deal or norm == "reserve":  # not every "Federal Reserve"
                 return ask(Verdict.APPROVE, deal.group() if deal else norm)
-        if m := self._review_re.search(full if kind in _BUTTONS else norm):
+        words = full if kind in _BUTTONS else norm
+        if m := self._review_re.search(words):
+            if self._waits_to_send(words, target, foreground):
+                return dataclasses.replace(ask(Verdict.APPROVE, m.group()), mail=True)
             return ask(Verdict.REVIEW, m.group())
         if norm == "allow":  # a site asking for the camera, an app asking for access
             return ask(Verdict.REVIEW, norm)

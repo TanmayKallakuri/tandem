@@ -23,9 +23,10 @@ instead. The tray menu shows which one you got.
 - **You decide whether it asks first.** You choose during setup, and can switch any time
   under **Approvals** in the tray menu, even while Claude is working:
   - **Ask me first.** Before steps it recognises as hard to undo, Claude pauses and shows you
-    what's about to happen: sending a message, submitting a form, deleting something. Those
-    run after a few seconds unless you stop them. Paying, buying, permanently deleting,
-    running or pasting terminal commands and using the Run dialog wait until you approve.
+    what's about to happen. Sending an email, paying, buying, permanently deleting, running or
+    pasting terminal commands and using the Run dialog wait until you approve. Sending a chat
+    message, submitting a form or deleting something runs after a few seconds unless you stop
+    it.
   - **Go ahead, I'm watching.** Nothing waits for your approval. Ordinary steps, sending
     included, just happen. Before the ones that would have needed your approval you see a
     card for a few seconds, and then they happen too unless you stop them: touch the mouse,
@@ -50,8 +51,8 @@ instead. The tray menu shows which one you got.
 
 These checks catch mistakes and web pages that try to steer Claude. They don't catch
 everything. Claude can misread a screen, a button without a name can look harmless, button
-words in some languages aren't recognised, and neither is every app, terminal or password
-manager. Pressing Enter in a web form can submit it without a pause. Stay at the screen
+words in some languages aren't recognised, and neither is every app, mailbox, terminal or
+password manager. Pressing Enter in a web form can submit it without a pause. Stay at the screen
 while it works, above all if you told it to go ahead without asking, and don't let it loose
 on accounts you can't afford a mistake in.
 
@@ -91,7 +92,7 @@ tray menu. Then:
   video playing.
 - **Some words work any time**, no wake word needed: "stop", "hold on" or "pause",
   "continue". When a review card is showing, anything that sounds like a no cancels it ("no",
-  "wait, wait", "don't send that"), and "yes" or "go ahead" lets an ordinary step run. A card that waits for your approval, like a payment, needs a
+  "wait, wait", "don't send that"), and "yes" or "go ahead" lets an ordinary step run. A card that waits for your approval, like an email or a payment, needs a
   click or *"Hey Claude, yes"*, so a stray "yes" in the room doesn't count. A recording that
   says the whole phrase would, so turn voice off if that worries you.
 - **It stays quiet.** "Listening." is the only thing it says out loud. Results, questions and
