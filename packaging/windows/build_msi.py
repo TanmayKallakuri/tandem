@@ -51,7 +51,7 @@ ANT_EXE_SHA256 = "bc8f6ce96d9bdd42f41c743d38b564bb20c772a73dc473e0f8464985531710
 # Stays the same for good: it is how a newer package finds the one to replace.
 UPGRADE_CODE = "{6F1B7A52-3C9D-4E8A-9B0F-2D54C7A1E963}"
 PUBLISHER = "Tanmay Kallakuri"
-CSC = Path(os.environ.get("SystemRoot", r"C:\Windows"),
+CSC = Path(os.environ.get("SYSTEMROOT", r"C:\Windows"),
            r"Microsoft.NET\Framework64\v4.0.30319\csc.exe")
 
 LEFT_OUT = ("av",)  # its wheel carries GPL libraries; msi/av_stub.py stands in
@@ -164,9 +164,9 @@ def add_licences(source: Path, stage: Path) -> None:
     for info in sorted(site.glob("*.dist-info")):
         meta = email.parser.Parser().parsestr((info / "METADATA").read_text("utf-8"))
         name = meta["Name"].lower().replace("_", "-")
-        declared = meta["License-Expression"] or (meta["License"] or "").split("\n")[0][:60] or next(
-            (c.split(" :: ")[-1] for c in meta.get_all("Classifier", [])
-             if c.startswith("License ::")), "")
+        declared = (meta["License-Expression"] or (meta["License"] or "").split("\n")[0][:60]
+                    or next((c.split(" :: ")[-1] for c in meta.get_all("Classifier", [])
+                             if c.startswith("License ::")), ""))
         if name == "tandem":
             continue
         found = [p for p in info.rglob("*") if p.is_file()
@@ -279,10 +279,15 @@ def build_msi(source: Path, stage: Path, icon: Path, work: Path, version: str) -
 
 def unpack(msi: Path, to: Path) -> Path:
     """What the .msi would put on a PC, without installing it. Returns tandem's folder."""
-    done = subprocess.run(f'msiexec.exe /a "{msi}" /qn TARGETDIR="{to}"', check=False)
+    log = to.parent / "unpack.log"
+    done = subprocess.run(f'msiexec.exe /a "{msi}" /qn TARGETDIR="{to}" /l*v "{log}"', check=False)
     found = list(to.rglob("tandem.exe"))
     if done.returncode or len(found) != 1:
-        raise SystemExit(f"msiexec could not unpack the .msi (code {done.returncode})")
+        said = log.read_text("utf-16", errors="replace") if log.is_file() else ""
+        why = [line for line in said.splitlines()
+               if re.search(r"Error \d{4}|return value 3|^Info \d{4}", line)]
+        raise SystemExit("\n".join(
+            [*why[:8], f"msiexec could not unpack the .msi (code {done.returncode})"]))
     return found[0].parent
 
 
@@ -309,7 +314,7 @@ def scan(image: Path, work: Path, words: dict[str, str], ci: bool) -> list[str]:
         # whose authors' addresses and build paths are theirs to publish.
         own = name.endswith(".msi") or bool(re.search(
             r"(^|/)(tandem\.exe|files\.txt|tandem_start[^/]*|licences/README\.txt)$"
-            r"|site-packages/(tandem|tandem-[^/]*|av)/|site-packages/__pycache__/tandem_start", name))
+            r"|site-packages/(tandem|tandem-[^/]*|av)/", name))
         body = (image / name).read_bytes()
         texts = [name, body.decode("utf-8", errors="replace"),
                  body.decode("utf-16-le", errors="replace")]
