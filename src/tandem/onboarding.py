@@ -11,7 +11,6 @@ Claude Code sign-in here, and tandem only ever asks the CLI whether there is one
 from __future__ import annotations
 
 import contextlib
-import ctypes.util
 import importlib.util
 import json
 import logging
@@ -271,17 +270,11 @@ class Hearing(Enum):
 
 def hearing() -> Hearing:
     """What speech recognition will run on. Blocking: loads the speech runtime."""
-    from .voice.stt import resolve_device
+    from .voice.stt import has_cuda_libraries, has_nvidia_gpu
 
-    if resolve_device("auto") != "cuda":
+    if not has_nvidia_gpu():
         return Hearing.CPU
-    try:
-        pip = importlib.util.find_spec("nvidia.cublas") is not None
-    except (ImportError, ValueError):
-        pip = False
-    if pip or ctypes.util.find_library("cublas64_12"):
-        return Hearing.GPU
-    return Hearing.GPU_NEEDS_LIBRARIES
+    return Hearing.GPU if has_cuda_libraries() else Hearing.GPU_NEEDS_LIBRARIES
 
 
 def speech_model_ready(kind: Hearing) -> bool:

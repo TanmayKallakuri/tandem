@@ -139,9 +139,20 @@ class FakeClient:
         self.closed = True
 
 
-def status_error(cls: type[anthropic.APIStatusError], status: int) -> anthropic.APIStatusError:
+def status_error(cls: type[anthropic.APIStatusError], status: int,
+                 headers: dict[str, str] | None = None,
+                 body: object | None = None) -> anthropic.APIStatusError:
     req = httpx2.Request("POST", "https://example.invalid/v1/messages")
-    return cls("boom", response=httpx2.Response(status, request=req), body=None)
+    return cls("boom", response=httpx2.Response(status, request=req, headers=headers), body=body)
+
+
+def limited(retry_after: str | None = None, code: str | None = None) -> anthropic.APIStatusError:
+    error: dict[str, Any] = {"type": "rate_limit_error", "message": "slow down"}
+    if code:
+        error["details"] = {"error_code": code}
+    return status_error(anthropic.RateLimitError, 429,
+                        {"retry-after": retry_after} if retry_after else None,
+                        {"type": "error", "error": error})
 
 
 # ------------------------------------------------------------------ rigs
@@ -686,13 +697,47 @@ async def test_overloaded_gives_up_after_two_retries_with_friendly_text() -> Non
     assert env.surface.states()[-1].name == "ERROR"
 
 
-async def test_auth_and_rate_limit_errors_are_friendly_and_not_retried() -> None:
+async def test_auth_errors_are_friendly_and_not_retried() -> None:
     env = Env([status_error(anthropic.AuthenticationError, 401)])
     res = await env.brain.run_task("x")
     assert not res.ok and "choose Setup" in res.text and len(env.requests) == 1
-    env = Env([status_error(anthropic.RateLimitError, 429)])
+
+
+async def test_a_rate_limit_is_waited_out(monkeypatch: pytest.MonkeyPatch) -> None:
+    waited: list[float] = []
+
+    async def wait(self: Any, seconds: float) -> None:
+        waited.append(seconds)
+
+    monkeypatch.setattr(ab.ApiBrain, "_wait_out_limit", wait)
+    env = Env([limited("12"), limited("30"), limited(), turn(e_text(0, "ok"), stop="end_turn")])
     res = await env.brain.run_task("x")
-    assert not res.ok and "rate" in res.text.lower() and len(env.requests) == 1
+    assert res.ok and waited == [12.0, 30.0, ab.LIMIT_DEFAULT_WAIT_S]
+    # ...but never for longer in all than someone watching would accept
+    waited.clear()
+    env = Env([limited("40"), limited("40")])
+    res = await env.brain.run_task("x")
+    assert not res.ok and waited == [40.0] and "limit per minute" in res.text
+    waited.clear()
+    env = Env([limited("600")])
+    res = await env.brain.run_task("x")
+    assert not res.ok and waited == [] and "10 minutes" in res.text
+
+
+async def test_the_monthly_spending_cap_is_not_waited_out() -> None:
+    env = Env([limited(code="enforced_spend_limit_reached")])
+    res = await asyncio.wait_for(env.brain.run_task("x"), 3)
+    assert not res.ok and "spending limit" in res.text and len(env.requests) == 1
+
+
+async def test_waiting_for_a_limit_counts_down_and_stop_ends_it() -> None:
+    env = Env([limited("30"), turn(e_text(0, "never"), stop="end_turn")])
+    task = asyncio.ensure_future(env.brain.run_task("x"))
+    while not any("30 s" in str(v) for _, v in env.surface.events):
+        await asyncio.sleep(0.01)
+    await env.brain.stop()
+    res = await asyncio.wait_for(task, 1)
+    assert res.stopped and len(env.requests) == 1
 
 
 async def test_missing_key_is_friendly() -> None:
@@ -941,9 +986,11 @@ async def test_real_sdk_mid_stream_server_errors_are_retried(kind: str) -> None:
 
 
 @pytest.mark.parametrize(("kind", "says"), [("overloaded_error", "overloaded"),
-                                            ("rate_limit_error", "rate limited"),
+                                            ("rate_limit_error", "limit per minute"),
                                             ("api_error", "had a problem")])
-async def test_real_sdk_mid_stream_errors_read_as_sentences(kind: str, says: str) -> None:
+async def test_real_sdk_mid_stream_errors_read_as_sentences(
+        kind: str, says: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ab, "LIMIT_WAIT_S", 0.0)
     env = Env([])
     _use_real_sdk(env, [_sse([_full_start(), _error_event(kind)])] * 3)
     res = await env.brain.run_task("x")

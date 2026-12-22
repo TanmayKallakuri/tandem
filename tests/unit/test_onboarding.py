@@ -211,17 +211,19 @@ def test_microphones_without_directsound_or_at_all():
     assert ob.list_mics([], []) == []
 
 
-@pytest.mark.parametrize(("device", "pip", "system", "want"), [
-    ("cpu", True, None, ob.Hearing.CPU),
-    ("cuda", True, None, ob.Hearing.GPU),
-    ("cuda", False, "cublas64_12.dll", ob.Hearing.GPU),
-    ("cuda", False, None, ob.Hearing.GPU_NEEDS_LIBRARIES),
+@pytest.mark.parametrize(("card", "libraries", "want", "device"), [
+    (False, True, ob.Hearing.CPU, "cpu"),
+    (True, True, ob.Hearing.GPU, "cuda"),
+    (True, False, ob.Hearing.GPU_NEEDS_LIBRARIES, "cpu"),
 ])
-def test_hearing(monkeypatch, device, pip, system, want):
-    monkeypatch.setattr("tandem.voice.stt.resolve_device", lambda d: device)
-    monkeypatch.setattr(ob.importlib.util, "find_spec", lambda n: object() if pip else None)
-    monkeypatch.setattr(ob.ctypes.util, "find_library", lambda n: system)
+def test_hearing_says_what_speech_recognition_then_uses(monkeypatch, card, libraries, want,
+                                                        device):
+    from tandem.voice import stt
+
+    monkeypatch.setattr(stt, "has_nvidia_gpu", lambda: card)
+    monkeypatch.setattr(stt, "has_cuda_libraries", lambda: libraries)
     assert ob.hearing() is want
+    assert stt.resolve_device("auto") == device
 
 
 # ------------------------------------------------------------------ saving

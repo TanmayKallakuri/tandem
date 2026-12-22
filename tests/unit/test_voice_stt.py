@@ -4,6 +4,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from tandem.voice import stt
 from tandem.voice.stt import Transcriber, clean_transcript, resolve_device
 
 
@@ -108,6 +109,16 @@ def test_cuda_failure_falls_back_to_cpu():
 def test_resolve_device_explicit_passthrough():
     assert resolve_device("cpu") == "cpu"
     assert resolve_device("auto") in ("cpu", "cuda")
+
+
+def test_a_card_without_its_libraries_doesnt_fetch_the_large_model(monkeypatch):
+    monkeypatch.setattr(stt, "has_nvidia_gpu", lambda: True)
+    monkeypatch.setattr(stt.ctypes.util, "find_library", lambda n: None)
+    built = []
+    t = Transcriber("auto", "auto", "auto",
+                    model_factory=lambda *a: built.append(a) or FakeModel("hi"))
+    t.start()
+    assert t.wait_ready(2) and built == [("small.en", "cpu", "int8")]
 
 
 def test_hotwords_off_by_default_because_they_swallow_the_wake_phrase():

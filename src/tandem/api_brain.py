@@ -39,6 +39,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import math
 import re
 import time
 from collections.abc import Callable
@@ -91,6 +92,11 @@ MAX_TURNS = 60
 MAX_RETRIES = 2  # for overloaded / transient server errors
 RETRYABLE_STATUS = frozenset({500, 502, 503, 504, 529})
 RETRY_DELAYS_S = (0.5, 1.5)
+# A new Claude Console account has low limits per minute, which a task can reach. Waiting is
+# better than giving up half-way, as long as someone watching would still wait too.
+LIMIT_WAIT_S = 60.0  # at most this long in all for one request
+LIMIT_DEFAULT_WAIT_S = 5.0  # when the reply doesn't say how long
+SPEND_CAP = "enforced_spend_limit_reached"  # a 429 that lasts until next month
 STATIC_CACHE_TTL = "1h"  # tools + system rarely change; a task gap can exceed 5 minutes
 SERIAL_TOOLS = frozenset({"screenshot", "act", "wait_for_user", "remember"})
 DONE_WORD = "done"
@@ -925,6 +931,7 @@ class ApiBrain(Brain):
         """One request/response with retries for overloaded and transient server errors.
         Retrying is only safe while nothing has been executed from the partial stream."""
         attempt = 0
+        limit_wait = LIMIT_WAIT_S
         while True:
             params = self._request_params()
             self._side_effects = False
@@ -941,6 +948,12 @@ class ApiBrain(Brain):
                     raise
                 raise _StoppedError from None
             except Exception as exc:
+                wait = _limit_wait(exc)
+                if wait is not None and wait <= limit_wait and not self._side_effects:
+                    limit_wait -= wait
+                    log.info("API rate limit; waiting %.1fs", wait)
+                    await self._wait_out_limit(wait)
+                    continue
                 if _retryable(exc) and attempt < MAX_RETRIES and not self._side_effects:
                     delay = self._retry_delays[min(attempt, len(self._retry_delays) - 1)]
                     attempt += 1
@@ -967,6 +980,22 @@ class ApiBrain(Brain):
             for k, v in turn.usage.items():
                 self._usage_total[k] = self._usage_total.get(k, 0) + v
             return turn
+
+    async def _wait_out_limit(self, seconds: float) -> None:
+        """Wait until the account may ask again, counting down. Stop ends it at once."""
+        self._log_event({"event": "limit_wait", "s": round(seconds, 1)})
+        until = time.monotonic() + seconds
+        shown = 0
+        while (left := until - time.monotonic()) > 0:
+            if self.control.stopped:
+                raise _StoppedError
+            if math.ceil(left) != shown and not self.control.paused:
+                shown = math.ceil(left)
+                self.surface.narrate(
+                    f"Your Claude account's limit per minute is reached. Going on in {shown} s")
+            await asyncio.sleep(min(0.1, left))
+        if self.control.stopped:
+            raise _StoppedError
 
     # ------------------------------------------------------------------ tools
 
@@ -1269,6 +1298,32 @@ def _retryable(exc: BaseException) -> bool:
     return isinstance(exc, anthropic.APIConnectionError)
 
 
+def _limit_wait(exc: BaseException) -> float | None:
+    """Seconds until a rate-limited request may be sent again. None if this isn't a rate
+    limit, or is one that waiting doesn't lift (the account's monthly spending cap)."""
+    if not isinstance(exc, anthropic.APIStatusError):
+        return None
+    if exc.status_code != 429 and exc.type != "rate_limit_error":
+        return None
+    if exc.error_code == SPEND_CAP:
+        return None
+    try:
+        wait = float(exc.response.headers.get("retry-after", ""))
+    except ValueError:
+        return LIMIT_DEFAULT_WAIT_S
+    return max(1.0, wait) if math.isfinite(wait) else LIMIT_DEFAULT_WAIT_S
+
+
+def _limit_error(exc: anthropic.APIStatusError) -> str:
+    wait = _limit_wait(exc)
+    if wait is None:
+        return ("Your Claude Console account has reached its spending limit for this month. "
+                "You can see it at platform.claude.com, under Spend limits.")
+    when = (f"in about {math.ceil(wait / 60)} minutes" if wait > 90 else "in a minute")
+    return ("Your Claude Console account has reached its limit per minute, which is low for new "
+            f"accounts. Try again {when}.")
+
+
 def _history_content(turn: Turn) -> list[dict[str, Any]]:
     """The assistant blocks to keep. Only a ``tool_use`` stop gets its tool calls answered,
     so every other stop must not leave any behind (they may also be truncated)."""
@@ -1313,7 +1368,7 @@ def friendly_error(exc: BaseException) -> str:
         return "Your Anthropic account isn't allowed to use this model."
     if isinstance(exc, anthropic.APIStatusError):
         if exc.status_code == 429 or exc.type == "rate_limit_error":
-            return "Rate limited by the Anthropic API. Wait a moment and try again."
+            return _limit_error(exc)
         if exc.status_code == 402 or "credit balance" in str(exc.message).lower():
             return ("Your Claude Console account has no credit left. Add some at "
                     "platform.claude.com, under Billing.")

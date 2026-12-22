@@ -172,8 +172,21 @@ The first start opens a short setup window. You choose there:
   whether your processor or your graphics card will do the listening.
 - **A first small task**, so you can see how it moves and how to take over.
 
-You can skip any of it, and open it again any time with **Setup…** in the tray menu. If
-something seems off, `.venv\Scripts\tandem doctor --claude` checks the screen, UI
+You can skip any of it, and open it again any time with **Setup…** in the tray menu.
+
+**From the browser login to an API key.** Both use the Claude API and are paid from a Claude
+Console account, so speed and price are the same. A key makes sense if someone gave you one, or if
+you want to see tandem's costs apart from your others:
+
+1. Create a key in the Console under [API keys](https://platform.claude.com/keys/api-keys).
+2. Right-click tandem's icon next to the clock and choose **Setup…**.
+3. On the Claude page, choose **Use an API key**, paste it and press **Check and save**.
+4. Press **Next** until **Save and continue**. tandem then logs out of the browser account and
+   uses the key; until you do that, it keeps using the browser login.
+
+To go back, choose **Log in with your browser** on the same page.
+
+If something seems off, `.venv\Scripts\tandem doctor --claude` checks the screen, UI
 Automation and Claude.
 
 Try a run that changes nothing first:
@@ -239,6 +252,12 @@ file directly or open it from the tray menu.
   **Setup…**.
 - **No credit left.** Add some in the Claude Console under
   [Billing](https://platform.claude.com/spending/billing).
+- **"Your Claude account's limit per minute is reached."** New Claude Console accounts have low
+  limits, which rise as you use them. tandem waits and goes on by itself. Yours are listed in the
+  Console under [Rate limits](https://platform.claude.com/spending/rate-limits).
+- **It feels slow.** Claude needs about two seconds to think before each step. In the tray menu,
+  **Speed** has a faster choice. Without an NVIDIA GPU, listening adds about two more seconds after
+  you speak; typing your request skips that.
 
 ## Licence
 

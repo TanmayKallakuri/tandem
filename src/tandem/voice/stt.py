@@ -6,6 +6,7 @@ First use downloads the model into the default Hugging Face cache (~150 MB for b
 from __future__ import annotations
 
 import contextlib
+import ctypes.util
 import logging
 import os
 import re
@@ -40,15 +41,27 @@ def clean_transcript(text: str, duration_s: float) -> str:
     return t
 
 
-def resolve_device(device: str) -> str:
-    if device != "auto":
-        return device
+def has_nvidia_gpu() -> bool:
     try:
         import ctranslate2
 
-        return "cuda" if ctranslate2.get_cuda_device_count() > 0 else "cpu"
+        return bool(ctranslate2.get_cuda_device_count() > 0)
     except Exception:
-        return "cpu"
+        return False
+
+
+def has_cuda_libraries() -> bool:
+    """Whether NVIDIA's cuBLAS can be found: from pip ([gpu]) or installed on the PC."""
+    register_cuda_dlls()  # puts the ones from pip on PATH, where this looks
+    return bool(ctypes.util.find_library("cublas64_12"))
+
+
+def resolve_device(device: str) -> str:
+    """An NVIDIA card is only used if its libraries are there too. Without them the large
+    model would be downloaded (1.6 GB) and loaded, only to fail on the first sentence."""
+    if device != "auto":
+        return device
+    return "cuda" if has_nvidia_gpu() and has_cuda_libraries() else "cpu"
 
 
 CPU_THREADS = max(4, min(8, (os.cpu_count() or 8) // 2))
