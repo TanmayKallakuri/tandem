@@ -1,0 +1,57 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tandem"
+version = "0.1.0"
+description = "Tell Claude what you want done on your Windows desktop; watch it happen, take over any time."
+requires-python = ">=3.13"
+dependencies = [
+  "claude-agent-sdk==0.2.200",
+  "dxcam==0.3.0",
+  "mss==10.2.0",
+  "Pillow>=11",
+  "PySide6==6.12.1",
+  "qasync==0.29.1",
+  "uiautomation==2.0.29",
+  "faster-whisper==1.2.1",
+  "sounddevice==0.5.6",
+  "webrtcvad-wheels==2.0.14.post1",
+  "anthropic==2.23.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest", "pytest-asyncio", "ruff", "mypy==1.18.2"]
+# NVIDIA GPU speech recognition (large-v3-turbo). Without these, voice falls back to the CPU.
+gpu = ["nvidia-cublas-cu12==12.9.2.10", "nvidia-cudnn-cu12==9.29.0.40"]
+
+[project.scripts]
+tandem = "tandem.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests/unit"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+markers = [
+  "desktop: drives the real desktop (steals focus); opt in with TANDEM_DESKTOP=1",
+]
+
+[tool.ruff]
+line-length = 100
+extend-exclude = ["scripts/bench"]  # one-off measurement scripts
+target-version = "py313"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
+ignore = ["RUF001", "RUF002", "RUF003"]
+
+[tool.mypy]
+python_version = "3.13"
+mypy_path = "src"
+ignore_missing_imports = true
+check_untyped_defs = true

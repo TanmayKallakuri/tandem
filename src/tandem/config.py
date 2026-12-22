@@ -1,0 +1,203 @@
+"""Settings, loaded from %APPDATA%\\tandem\\config.toml. Every key is optional."""
+
+from __future__ import annotations
+
+import os
+import tomllib
+from dataclasses import dataclass, field, fields, replace
+from pathlib import Path
+from typing import Any, Literal
+
+from .voice.config import VoiceConfig
+
+Speed = Literal["fastest", "default", "careful"]
+Backend = Literal["auto", "cli", "api"]
+CursorSpeed = Literal["deliberate", "balanced", "fast"]
+
+# Model speed tiers: (model id, effort). Haiku for raw speed, Sonnet as the everyday
+# driver, Opus when the task needs judgement more than pace.
+MODELS: dict[str, tuple[str, str]] = {
+    "fastest": ("claude-haiku-5-5", "low"),
+    "default": ("claude-sonnet-5-5", "low"),
+    "careful": ("claude-opus-5-5", "medium"),
+}
+
+DEFAULT_HOTKEY = "ctrl+alt+space"
+# Tried in order when the default is already taken by another app (Claude Desktop's quick
+# entry uses ctrl+alt+space, for one). A hotkey set explicitly in config is never swapped.
+HOTKEY_FALLBACKS = ("ctrl+shift+space", "ctrl+alt+j", "ctrl+alt+k")
+
+# How long a pointer move takes on screen. "fast" teleports.
+CURSOR_MOVE_S: dict[str, float] = {"deliberate": 0.35, "balanced": 0.12, "fast": 0.0}
+
+
+@dataclass(frozen=True)
+class GuardianConfig:
+    # Processes Claude must never drive. Lowercase exe names.
+    block_processes: tuple[str, ...] = (
+        "1password.exe", "bitwarden.exe", "keepass.exe", "keepassxc.exe", "lastpass.exe",
+        "dashlane.exe", "enpass.exe", "proton pass.exe", "protonpass.exe", "nordpass.exe",
+        "roboform.exe", "identities.exe", "keeperpasswordmanager.exe",
+        "consent.exe", "credentialuibroker.exe", "logonui.exe",
+        "sechealthui.exe", "securityhealthsystray.exe",
+        "regedit.exe", "mmc.exe",
+    )
+    # Apps where Enter means "send".
+    messaging_processes: tuple[str, ...] = (
+        "outlook.exe", "olk.exe", "hxoutlook.exe", "thunderbird.exe", "slack.exe", "ms-teams.exe",
+        "teams.exe", "discord.exe", "whatsapp.exe", "whatsapp.root.exe", "telegram.exe",
+        "signal.exe", "messenger.exe",
+    )
+    # Browser tab titles that mean the same thing (matched case-insensitively as substrings).
+    messaging_titles: tuple[str, ...] = (
+        "gmail", "outlook", "slack", "discord", "whatsapp", "messenger", "microsoft teams",
+        "telegram", " / x", "twitter", "bluesky", "mastodon",
+    )
+    # Clicking a control whose name matches one of these pauses with a countdown.
+    review_words: tuple[str, ...] = (
+        "send", "submit", "post", "publish", "reply", "reply all", "share", "tweet", "comment",
+        "delete", "remove", "discard", "confirm", "i agree", "sign and send", "merge", "deploy",
+        "archive", "move to trash", "move to bin", "trash", "erase", "unfriend", "leave group",
+        "unsubscribe", "save changes", "accept invite",
+        "authorize", "authorise", "install", "allow this time", "allow while visiting the site",
+        "senden", "absenden", "löschen", "veröffentlichen", "installieren",
+        "envoyer", "supprimer", "publier", "installer",
+        "enviar", "eliminar", "borrar", "publicar", "instalar", "excluir", "apagar",
+        "invia", "elimina", "pubblica", "installa", "verzenden", "verwijderen", "installeren",
+    )
+    # ...and these wait for an explicit go-ahead.
+    approve_words: tuple[str, ...] = (
+        "pay", "pay now", "purchase", "buy", "buy now", "place order", "checkout", "check out",
+        "transfer", "donate", "subscribe", "permanently delete", "delete permanently",
+        "delete forever", "empty recycle bin", "empty trash", "format drive", "format disk",
+        "factory reset",
+        "uninstall", "delete account", "close account", "wipe",
+        "place your order", "place my order", "place bid", "book now", "complete booking",
+        "confirm booking", "reserve now", "rent now", "start free trial", "start trial",
+        "upgrade now", "add funds", "complete payment", "confirm payment", "make payment",
+        "submit payment", "preorder", "pre order",
+        "start membership", "withdraw", "sell all", "place trade", "submit trade", "confirm trade",
+        "erase everything", "erase all", "reset this pc", "reset pc",
+        "run anyway", "keep anyway", "enable content", "add extension", "add to chrome",
+        "add to edge", "add to firefox",
+        "оплатить", "купить", "购买", "立即购买", "付款", "支付", "購入", "購入する",
+        "今すぐ購入", "支払う", "注文を確定", "注文を確定する",
+        "order now", "complete order", "submit order", "confirm order", "complete purchase",
+        "bezahlen", "kaufen", "jetzt kaufen", "zahlungspflichtig bestellen",
+        "kostenpflichtig bestellen", "bestellung aufgeben", "endgültig löschen",
+        # not a bare "payer": in English that is a column in every insurance tool
+        "payer maintenant", "payer ma commande", "acheter", "passer la commande",
+        "supprimer définitivement",
+        "pagar", "comprar", "realizar pedido", "finalizar compra",
+        "eliminar definitivamente", "excluir definitivamente",
+        "paga", "acquista", "compra", "effettua ordine", "betalen", "kopen",
+    )
+
+
+@dataclass(frozen=True)
+class Config:
+    speed: Speed = "default"
+    cursor_speed: CursorSpeed = "balanced"
+    hotkey: str = DEFAULT_HOTKEY
+    monitor: int = 0  # 0 = the monitor holding the foreground window when a task starts
+    max_image_edge: int = 1280
+    jpeg_quality: int = 70
+    settle_quiet_s: float = 0.25
+    settle_timeout_s: float = 1.5
+    review_countdown_s: float = 4.0
+    takeover_move_px: int = 12
+    double_esc_s: float = 0.7
+    dry_run: bool = False
+    # "auto": the Claude API, billed to the key stored with `tandem set-api-key`. "api": the
+    # same, but a key in ANTHROPIC_API_KEY counts too. "cli": the Claude Code you are signed
+    # in to yourself. tandem never picks or suggests "cli": Anthropic asks apps made for
+    # others to use API keys, not people's Claude plans.
+    backend: Backend = "auto"
+    streamed_execution: bool = True  # api backend: start acting while Claude writes
+    drawn_cursor: bool = True  # hide the real cursor, draw Claude's
+    thumbnails: bool = True  # show Claude small views of your other monitors
+    fast_lane: bool = True  # simple commands ("open Spotify") skip Claude entirely
+    guardian: GuardianConfig = field(default_factory=GuardianConfig)
+    voice: VoiceConfig = field(default_factory=VoiceConfig)
+
+    @property
+    def model(self) -> str:
+        return MODELS[self.speed][0]
+
+    @property
+    def effort(self) -> str:
+        return MODELS[self.speed][1]
+
+    @property
+    def thinking(self) -> dict[str, str] | None:
+        """Haiku can skip thinking entirely; Sonnet/Opus 5.5 reject "disabled", so they keep
+        adaptive thinking held down by low effort."""
+        return {"type": "disabled"} if self.speed == "fastest" else None
+
+    @property
+    def cursor_move_s(self) -> float:
+        return CURSOR_MOVE_S[self.cursor_speed]
+
+
+def config_dir() -> Path:
+    base = os.environ.get("APPDATA") or str(Path.home())
+    return Path(base) / "tandem"
+
+
+def data_dir() -> Path:
+    base = os.environ.get("LOCALAPPDATA") or str(Path.home())
+    return Path(base) / "tandem"
+
+
+def preferences_path() -> Path:
+    return config_dir() / "preferences.md"
+
+
+class ConfigError(ValueError):
+    pass
+
+
+def _check(name: str, value: Any, allowed: dict[str, Any]) -> None:
+    if value not in allowed:
+        raise ConfigError(f"{name} must be one of {sorted(allowed)}, got {value!r}")
+
+
+def from_dict(data: dict[str, Any]) -> Config:
+    data = dict(data)
+    known = {f.name for f in fields(Config)}
+    unknown = set(data) - known
+    if unknown:
+        raise ConfigError(f"unknown config keys: {sorted(unknown)}")
+    guardian_raw = data.pop("guardian", None)
+    voice_raw = data.pop("voice", None)
+    cfg = Config(**data)
+    if voice_raw is not None:
+        vknown = {f.name for f in fields(VoiceConfig)}
+        vunknown = set(voice_raw) - vknown
+        if vunknown:
+            raise ConfigError(f"unknown [voice] keys: {sorted(vunknown)}")
+        cfg = replace(cfg, voice=VoiceConfig(**voice_raw))
+    if guardian_raw is not None:
+        gknown = {f.name for f in fields(GuardianConfig)}
+        gunknown = set(guardian_raw) - gknown
+        if gunknown:
+            raise ConfigError(f"unknown [guardian] keys: {sorted(gunknown)}")
+        cfg = replace(cfg, guardian=GuardianConfig(
+            **{k: tuple(str(x).lower() for x in v) for k, v in guardian_raw.items()}
+        ))
+    _check("speed", cfg.speed, MODELS)
+    _check("cursor_speed", cfg.cursor_speed, CURSOR_MOVE_S)
+    _check("backend", cfg.backend, {"auto": 1, "cli": 1, "api": 1})
+    if not 320 <= cfg.max_image_edge <= 2576:
+        raise ConfigError("max_image_edge must be between 320 and 2576")
+    if not 1 <= cfg.jpeg_quality <= 95:
+        raise ConfigError("jpeg_quality must be between 1 and 95")
+    return cfg
+
+
+def load(path: Path | None = None) -> Config:
+    path = path or (config_dir() / "config.toml")
+    if not path.exists():
+        return Config()
+    with path.open("rb") as fh:
+        return from_dict(tomllib.load(fh))

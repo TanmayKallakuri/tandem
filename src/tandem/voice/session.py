@@ -1,0 +1,426 @@
+"""VoiceSession: always-listening mic -> VAD -> Whisper -> callbacks, plus speech out + barge-in.
+
+Threading: ``on_utterance``, ``on_speech_start`` and ``on_state`` are invoked from WORKER
+threads (the VAD thread for speech_start/state, the STT thread for utterance/state). They
+must be tiny and thread-safe; the app marshals with ``loop.call_soon_threadsafe``.
+``start``/``stop``/``set_paused``/``speak``/``stop_speaking`` may be called from any thread.
+
+States reported through ``on_state``: loading, listening, hearing, transcribing, speaking,
+paused, off, error:<msg>.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import inspect
+import logging
+import queue
+import threading
+import time
+from collections.abc import Callable
+from typing import Any, NamedTuple
+
+import numpy as np
+
+from tandem.voice.config import VoiceConfig
+from tandem.voice.intents import IntentKind, classify
+from tandem.voice.stt import Transcriber
+from tandem.voice.tts import Speaker, is_echo
+from tandem.voice.vad import FRAME_SAMPLES, SAMPLE_RATE, Segmenter, make_webrtc_is_speech
+from tandem.voice.wake import strip_wake
+
+log = logging.getLogger("tandem.voice")
+
+ECHO_WINDOW_S = 5.0
+STRICT_TAIL_S = 0.3  # keep strict mode briefly after speech ends (room reverb)
+STRICT_ENERGY_FLOOR = 600.0
+MAX_UTTERANCE_AGE_S = 8.0  # older than this when its turn comes: not "just said"
+MAX_DELIVERY_AGE_S = 15.0  # ...and once transcribed (a slow CPU needs a few seconds)
+MAX_STT_FAILURES = 3  # this many transcriptions failing in a row turns voice off
+
+StreamFactory = Callable[[int | None, Callable[[np.ndarray], None]], Any]
+
+
+class _Captured(NamedTuple):
+    audio: np.ndarray
+    started_at: float  # clock() when the words began
+    generation: int  # which start() captured it
+    ended_at: float  # clock() when they finished
+
+
+def _takes_two(fn: Callable[..., None]) -> bool:
+    try:
+        inspect.signature(fn).bind("", 0.0)
+    except (TypeError, ValueError):
+        return False
+    return True
+
+
+def find_input_device(name: str) -> int | None:
+    """Index of the first input device whose name contains ``name`` (case-insensitive)."""
+    if not name:
+        return None
+    import sounddevice as sd
+
+    want = name.lower()
+    for i, d in enumerate(sd.query_devices()):
+        if d["max_input_channels"] > 0 and want in d["name"].lower():
+            return i
+    raise RuntimeError(f"no input device matching {name!r}")
+
+
+def _default_stream_factory(device: int | None, on_frame: Callable[[np.ndarray], None]) -> Any:
+    import sounddevice as sd
+
+    def cb(indata: np.ndarray, frames: int, t: Any, status: Any) -> None:
+        if status:
+            log.debug("mic status: %s", status)
+        on_frame(indata[:, 0].copy())
+
+    return sd.InputStream(
+        samplerate=SAMPLE_RATE, channels=1, dtype="int16", blocksize=FRAME_SAMPLES,
+        device=device, callback=cb,
+    )  # fmt: skip
+
+
+class VoiceSession:
+    def __init__(
+        self,
+        cfg: VoiceConfig,
+        *,
+        on_utterance: Callable[..., None],  # (text) or (text, started_at)
+        on_speech_start: Callable[[], None],
+        on_state: Callable[[str], None],
+        transcriber: Transcriber | Any = None,
+        speaker: Speaker | Any = None,
+        stream_factory: StreamFactory | None = None,
+        device_resolver: Callable[[str], int | None] = find_input_device,
+        is_speech: Callable[[bytes], bool] | None = None,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.cfg = cfg
+        self._on_utterance = on_utterance
+        self._pass_started_at = _takes_two(on_utterance)
+        self._owns_speaker = speaker is None
+        self._speech_t = 0.0
+        self._generation = 0
+        self._stt_failures = 0
+        self._stt_broken = False
+        self._ready_at: float | None = None  # when the speech model finished loading
+        self._on_speech_start = on_speech_start
+        self._on_state = on_state
+        self._transcriber = transcriber
+        self._speaker = speaker
+        self._stream_factory = stream_factory or _default_stream_factory
+        self._device_resolver = device_resolver
+        self._is_speech = is_speech
+        self._clock = clock
+        self._seg: Segmenter | None = None
+        self._frames: queue.Queue[np.ndarray | None] = queue.Queue(maxsize=400)  # ~12 s
+        self._stt_q: queue.Queue[_Captured | None] = queue.Queue()
+        self._stream: Any = None
+        self._threads: list[threading.Thread] = []
+        self._lock = threading.RLock()
+        self._running = False
+        self._paused = False
+        self._in_speech = False
+        self._pending = 0
+        self._strict_until = 0.0
+        self._state = "off"
+        self._error: str | None = None
+
+    # ----- lifecycle
+
+    @property
+    def state(self) -> str:
+        return self._state
+
+    @property
+    def running(self) -> bool:
+        return self._running
+
+    def start(self) -> None:
+        with self._lock:
+            if self._running:
+                return
+            self._running = True
+            self._error = None
+            self._paused = False
+            self._in_speech = False
+            self._pending = 0
+            self._generation += 1
+        self._set_state("loading")
+        if self._transcriber is not None and (
+            self._stt_broken or getattr(self._transcriber, "error", None)
+        ):
+            self._transcriber = None  # it failed last time: toggling voice retries
+            self._ready_at = None
+        self._stt_broken = False
+        self._stt_failures = 0
+        try:
+            self._seg = Segmenter(
+                is_speech=self._is_speech or make_webrtc_is_speech(self.cfg.vad_aggressiveness),
+                start_ms=self.cfg.start_ms,
+                end_silence_ms=self.cfg.end_silence_ms,
+                max_utterance_s=self.cfg.max_utterance_s,
+                strict_energy_floor=STRICT_ENERGY_FLOOR,
+            )
+            if self._transcriber is None:
+                self._transcriber = Transcriber(
+                    self.cfg.whisper_model, self.cfg.whisper_device, self.cfg.whisper_compute,
+                    hotwords=self.cfg.hotwords, vocabulary=self.cfg.vocabulary or None,
+                )
+            self._transcriber.start(self._on_stt_loaded)
+            # Under the lock, so a failure's stop() can't run halfway through this.
+            with self._lock:
+                if self._error or not self._running:
+                    return
+                self._threads = [
+                    threading.Thread(target=self._vad_loop, args=(self._frames,),
+                                     name="tandem-voice-vad", daemon=True),
+                    threading.Thread(target=self._stt_loop, args=(self._stt_q,),
+                                     name="tandem-voice-stt", daemon=True),
+                ]
+                for t in self._threads:
+                    t.start()
+                device = self._device_resolver(self.cfg.mic_name)
+                self._stream = self._stream_factory(device, self._on_frame)
+                self._stream.start()
+        except Exception as e:
+            log.exception("voice start failed")
+            self._fail(f"{type(e).__name__}: {e}")
+
+    def stop(self, *, wait: bool = True) -> None:
+        """Stop listening. With ``wait=False`` the slow part (closing the mic, joining the
+        workers, shutting the speaker down) happens on a helper thread."""
+        with self._lock:
+            if not self._running and not self._threads and self._stream is None:
+                return
+            self._running = False
+            # Detach everything, so a start() during the teardown gets its own.
+            stream, self._stream = self._stream, None
+            threads, self._threads = self._threads, []
+            frames, self._frames = self._frames, queue.Queue(maxsize=400)
+            stt_q, self._stt_q = self._stt_q, queue.Queue()
+            speaker = self._speaker
+            if self._owns_speaker:
+                self._speaker = None
+
+        def teardown() -> None:
+            if stream is not None:
+                for fn in (stream.stop, stream.close):
+                    try:
+                        fn()
+                    except Exception:
+                        log.debug("stream shutdown error", exc_info=True)
+            self._drain(frames)
+            self._drain(stt_q)
+            frames.put(None)
+            stt_q.put(None)
+            for t in threads:
+                if t is not threading.current_thread() and t.ident is not None:
+                    t.join(timeout=3.0)
+            if speaker is not None:
+                speaker.shutdown()
+
+        if wait:
+            teardown()
+        else:
+            threading.Thread(target=teardown, name="tandem-voice-teardown", daemon=True).start()
+        if not self._error:  # keep an "error:..." state visible after the auto-stop
+            self._set_state("off")
+
+    def set_paused(self, paused: bool) -> None:
+        with self._lock:
+            self._paused = paused
+            if paused:
+                self._in_speech = False
+                if self._seg is not None:
+                    self._seg.reset()
+        self._refresh_state()
+
+    # ----- speaking
+
+    def speak(self, text: str) -> None:
+        # What gets spoken is the app's policy (voice.speak_replies: only the wake
+        # acknowledgement by default); the session speaks whatever it is handed.
+        if not text.strip():
+            return
+        self._ensure_speaker().speak(text)
+        self._refresh_state()
+
+    def stop_speaking(self) -> None:
+        if self._speaker is not None:
+            self._speaker.stop()
+        self._refresh_state()
+
+    @property
+    def is_speaking(self) -> bool:
+        return bool(self._speaker is not None and self._speaker.is_speaking)
+
+    def _ensure_speaker(self) -> Any:
+        if self._speaker is None:
+            self._speaker = Speaker(self.cfg.voice_name, self.cfg.rate)
+        return self._speaker
+
+    # ----- internals
+
+    def _on_frame(self, frame: np.ndarray) -> None:  # audio callback thread: keep tiny
+        with contextlib.suppress(queue.Full):  # stalled VAD: dropping beats blocking the driver
+            self._frames.put_nowait(frame)
+
+    @staticmethod
+    def _drain(q: queue.Queue[Any]) -> None:
+        try:
+            while True:
+                q.get_nowait()
+        except queue.Empty:
+            pass
+
+    def _vad_loop(self, frames: queue.Queue[np.ndarray | None]) -> None:
+        while True:
+            frame = frames.get()
+            if frame is None or not self._running or frames is not self._frames:
+                return
+            try:
+                self._process_frame(frame)
+            except Exception:
+                log.exception("vad frame failed")
+
+    def _process_frame(self, frame: np.ndarray) -> None:
+        seg = self._seg
+        if seg is None or self._paused:
+            return
+        now = self._clock()
+        if self.is_speaking:
+            self._strict_until = now + STRICT_TAIL_S
+        seg.strict = self.cfg.echo_guard and now < self._strict_until
+        for ev in seg.feed(frame):
+            if ev.kind == "speech_start":
+                if self.is_speaking:  # barge-in
+                    self._speaker.stop()  # type: ignore[union-attr]
+                with self._lock:
+                    self._in_speech = True
+                # the event fires only once start_ms of speech has been heard
+                self._speech_t = now - self.cfg.start_ms / 1000.0
+                self._refresh_state()
+                self._safe(self._on_speech_start)
+            elif ev.kind == "utterance" and ev.audio is not None:
+                with self._lock:
+                    self._in_speech = False
+                    self._pending += 1
+                self._stt_q.put(
+                    _Captured(ev.audio, self._speech_t, self._generation, now))
+        self._refresh_state()
+
+    def _stt_loop(self, stt_q: queue.Queue[_Captured | None]) -> None:
+        # stt_q is this start()'s own queue: once it is replaced, this worker is done.
+        while True:
+            item = stt_q.get()
+            if item is None or not self._running or stt_q is not self._stt_q:
+                return
+            try:
+                self._handle_utterance(item)
+                self._stt_failures = 0
+            except Exception as e:
+                log.exception("transcription failed")
+                if stt_q is not self._stt_q:
+                    return
+                self._stt_failures += 1
+                error = getattr(self._transcriber, "error", None)
+                if error or self._stt_failures >= MAX_STT_FAILURES:
+                    self._stt_broken = True
+                    self._fail(f"whisper: {error or f'{type(e).__name__}: {e}'}")
+            finally:
+                if stt_q is self._stt_q:
+                    with self._lock:
+                        self._pending = max(0, self._pending - 1)
+                    self._refresh_state()
+
+    def _handle_utterance(self, item: _Captured | np.ndarray) -> None:
+        if not isinstance(item, _Captured):
+            now = self._clock()
+            item = _Captured(item, now, self._generation, now)
+        self._refresh_state()
+        # Anything said during warm-up, or left waiting, would act as if said just now.
+        # (Age counts from the end, so a long sentence isn't stale for being long.)
+        if (
+            not getattr(self._transcriber, "ready", True)
+            or (self._ready_at is not None and item.started_at < self._ready_at)
+            or self._clock() - item.ended_at > MAX_UTTERANCE_AGE_S
+        ):
+            log.debug("dropped speech captured during warm-up or too long ago")
+            return
+        text = self._transcriber.transcribe(item.audio)
+        if not text or item.generation != self._generation:
+            return
+        kind = classify(strip_wake(text)[1] or text).kind
+        halts = kind in (IntentKind.STOP, IntentKind.PAUSE)
+        ends = halts or kind in (IntentKind.DECLINE, IntentKind.MUTE)  # never too late to end
+        if not ends and self._clock() - item.ended_at > MAX_DELIVERY_AGE_S:
+            log.debug("dropped speech that took too long to transcribe")
+            return
+        speaker = self._speaker
+        # Echo window counts back from when the words were captured, however long
+        # transcription took.
+        window = ECHO_WINDOW_S + max(0.0, self._clock() - item.started_at)
+        if (
+            self.cfg.echo_guard
+            and not halts  # a real "stop" must never be mistaken for our own voice
+            and speaker is not None
+            and is_echo(text, speaker.recent_text(window))
+        ):
+            log.info("dropped an echo of tandem's own speech (%d chars)", len(text))
+            return
+        if self._paused or not self._running:
+            return
+        if self._pass_started_at:
+            self._safe(self._on_utterance, text, item.started_at)
+        else:
+            self._safe(self._on_utterance, text)
+
+    def _on_stt_loaded(self, error: str | None) -> None:
+        if error:
+            self._fail(f"whisper: {error}")
+        else:
+            self._ready_at = self._clock()
+            self._refresh_state()
+
+    def _fail(self, msg: str) -> None:
+        self._error = msg
+        self._set_state(f"error:{msg}")
+        threading.Thread(target=self.stop, name="tandem-voice-fail", daemon=True).start()
+
+    def _compute_state(self) -> str:
+        if not self._running:
+            return "off"
+        if self._paused:
+            return "paused"
+        if self._in_speech:
+            return "hearing"
+        if self._pending > 0:
+            return "transcribing"
+        if self.is_speaking:
+            return "speaking"
+        if self._transcriber is not None and not self._transcriber.ready:
+            return "loading"
+        return "listening"
+
+    def _refresh_state(self) -> None:
+        if self._error:
+            return
+        self._set_state(self._compute_state())
+
+    def _set_state(self, state: str) -> None:
+        with self._lock:
+            if state == self._state:
+                return
+            self._state = state
+        self._safe(self._on_state, state)
+
+    @staticmethod
+    def _safe(fn: Callable[..., None], *args: object) -> None:
+        try:
+            fn(*args)
+        except Exception:
+            log.exception("voice callback failed")

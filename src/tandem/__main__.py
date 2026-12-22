@@ -1,0 +1,210 @@
+"""Command line.
+
+    tandem                      tray app; press the hotkey and type what you want done
+    tandem run "TASK"           do one task now, then exit
+    tandem doctor [--claude]    check capture, UI Automation, input and (optionally) Claude
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import logging
+import sys
+import time
+from dataclasses import replace
+
+from . import __version__
+from .config import ConfigError, data_dir, load
+
+
+def _doctor(with_claude: bool) -> int:
+    from .capture import MssScreen
+    from .inspect import UiaInspector
+    from .win.dpi import make_dpi_aware
+
+    ok = True
+
+    def line(good: bool, label: str, detail: str) -> None:
+        nonlocal ok
+        ok &= good
+        print(f"  [{'ok' if good else '!!'}] {label}: {detail}")
+
+    make_dpi_aware()
+    cfg = load()
+    print(f"tandem {__version__} · speed {cfg.speed} ({cfg.model}, effort {cfg.effort})")
+    screen = MssScreen(max_edge=cfg.max_image_edge, jpeg_quality=cfg.jpeg_quality)
+    mons = screen.monitors()
+    line(bool(mons), "monitors",
+         ", ".join(f"{m.index}: {m.width}x{m.height}{'*' if m.is_primary else ''}" for m in mons))
+    try:
+        t = time.perf_counter()
+        f = screen.capture()
+        line(True, "capture",
+             f"{f.width}x{f.height} frame, {len(f.jpeg) // 1024} KB, "
+             f"{(time.perf_counter() - t) * 1000:.0f} ms")
+    except Exception as exc:
+        line(False, "capture", f"{exc} (is the screen locked?)")
+    insp = UiaInspector()
+    try:
+        fg = insp.foreground()
+        line(bool(fg.process_name), "UI Automation",
+             f"front window {fg.window_title[:50]!r} ({fg.process_name or 'unknown'})")
+    finally:
+        insp.close()
+
+    if with_claude and cfg.backend != "cli":
+        from .onboarding import KeyCheck, check_key
+        from .win.credentials import load_api_key
+
+        key = load_api_key(allow_env=cfg.backend == "api")
+        found = asyncio.run(check_key(key)) if key else None  # a free request
+        line(found is KeyCheck.OK, "Claude",
+             "no API key is stored; run tandem set-api-key" if found is None else
+             "your API key works" if found is KeyCheck.OK else f"API key {found.value}")
+    elif with_claude:
+        print("  ... asking Claude Code for a one-word reply")
+        try:
+            print(f"  [ok] Claude: {asyncio.run(_claude_ping(cfg.model))!r}")
+        except Exception as exc:
+            line(False, "Claude", str(exc)[:200])
+    print("all good" if ok else "some checks failed")
+    return 0 if ok else 1
+
+
+async def _claude_ping(model: str) -> str:
+    from claude_agent_sdk import (
+        AssistantMessage,
+        ClaudeAgentOptions,
+        ClaudeSDKClient,
+        TextBlock,
+    )
+
+    from .brain import CLI_ARGS, PLAN_ENV
+
+    opts = ClaudeAgentOptions(tools=[], setting_sources=[], strict_mcp_config=True,
+                              system_prompt="Reply with exactly one word.", model=model,
+                              env=dict(PLAN_ENV), extra_args=dict(CLI_ARGS), max_turns=1)
+    out: list[str] = []
+    async with ClaudeSDKClient(options=opts) as client:
+        await client.query("Say ready.")
+        async for msg in client.receive_response():
+            if isinstance(msg, AssistantMessage):
+                out += [b.text for b in msg.content if isinstance(b, TextBlock)]
+    return " ".join(out).strip()
+
+
+def _install_crash_reporting(logdir) -> None:  # type: ignore[no-untyped-def]
+    """Make every failure leave a trace in the log folder: uncaught errors in any thread go
+    to tandem.log, native crashes and fatal errors dump every thread's stack to crash.log."""
+    import faulthandler
+    import threading
+
+    crash = (logdir / "crash.log").open("a", encoding="utf-8")  # kept open on purpose
+    faulthandler.enable(file=crash, all_threads=True)
+    root = logging.getLogger("tandem")
+
+    def thread_hook(args: threading.ExceptHookArgs) -> None:
+        name = args.thread.name if args.thread is not None else "?"
+        root.error("uncaught error in thread %s", name,
+                   exc_info=args.exc_value if args.exc_value is not None else True)
+
+    threading.excepthook = thread_hook
+    sys.excepthook = lambda t, v, tb: root.critical("uncaught error", exc_info=(t, v, tb))
+
+
+def _set_api_key(*, remove: bool) -> int:
+    """Prompt for the key without echoing it, check it, store it. Never prints the key."""
+    import getpass
+
+    from .win import credentials
+
+    if remove:
+        print("removed" if credentials.delete_key() else "no stored key")
+        return 0
+    key = getpass.getpass("Anthropic API key (input hidden): ").strip()
+    if not key.startswith("sk-ant-"):
+        print("That doesn't look like an Anthropic API key (they start with sk-ant-).")
+        return 2
+    try:
+        import anthropic
+
+        anthropic.Anthropic(api_key=key, max_retries=0).models.list(limit=1)  # free check
+    except Exception as exc:
+        print(f"The key was rejected: {type(exc).__name__}. Nothing was stored.")
+        return 1
+    if not credentials.store_key(key):
+        print("Couldn't write to Windows Credential Manager.")
+        return 1
+    print("Stored. tandem will use it from its next start.")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="tandem", description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--version", action="version", version=f"tandem {__version__}")
+    ap.add_argument("-v", "--verbose", action="store_true",
+                    help="log more, including what you say to tandem and what Claude writes")
+    ap.add_argument("--voice", action="store_true",
+                    help="start in voice conversation mode (always listening)")
+    sub = ap.add_subparsers(dest="cmd")
+    run = sub.add_parser("run", help="do one task now, then exit")
+    run.add_argument("task")
+    run.add_argument("--speed", choices=("fastest", "default", "careful"))
+    run.add_argument("--dry-run", action="store_true",
+                     help="show what Claude would do without touching anything")
+    run.add_argument("--stay", action="store_true", help="keep running after the task")
+    key = sub.add_parser("set-api-key",
+                         help="store your Anthropic API key in Windows Credential Manager")
+    key.add_argument("--remove", action="store_true", help="delete the stored key")
+    sub.add_parser("setup", help="start tandem and open the setup window "
+                                 "(also in the tray menu)")
+    doc = sub.add_parser("doctor", help="check that everything works")
+    doc.add_argument("--claude", action="store_true", help="also send Claude a one-word prompt")
+    args = ap.parse_args(argv)
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            reconfigure(encoding="utf-8", errors="replace")
+
+    logdir = data_dir() / "logs"
+    logdir.mkdir(parents=True, exist_ok=True)
+    logging.basicConfig(
+        level=logging.DEBUG if args.verbose else logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+        handlers=[logging.FileHandler(logdir / "tandem.log", encoding="utf-8"),
+                  logging.StreamHandler(sys.stderr)],
+    )
+    _install_crash_reporting(logdir)
+    # Third-party debug logs print whole objects (qasync logs every Frame it hands back);
+    # screen contents must never reach the log file.
+    for noisy in ("qasync", "comtypes", "PIL", "asyncio", "anthropic", "httpx", "httpcore",
+                  "httpx2", "httpcore2", "urllib3"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
+    try:
+        cfg = load()
+    except ConfigError as exc:
+        print(f"config error: {exc}", file=sys.stderr)
+        return 2
+
+    if args.cmd == "doctor":
+        return _doctor(args.claude)
+    if args.cmd == "set-api-key":
+        return _set_api_key(remove=args.remove)
+    if args.voice:
+        cfg = replace(cfg, voice=replace(cfg.voice, enabled=True))
+
+    from .app import run_app
+
+    if args.cmd == "run":
+        if args.speed:
+            cfg = replace(cfg, speed=args.speed)
+        if args.dry_run:
+            cfg = replace(cfg, dry_run=True)
+        return run_app(cfg, task=args.task, exit_when_done=not args.stay)
+    return run_app(cfg, setup=args.cmd == "setup")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

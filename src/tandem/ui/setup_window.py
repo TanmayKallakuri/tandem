@@ -1,0 +1,872 @@
+"""The setup window: what tandem does, how it reaches Claude, whether you want to talk to
+it, and a first small task.
+
+An ordinary window on purpose: signing in happens in the person's own terminal, so they
+need to switch away and find this again. It opens by itself the first time, and later from
+"Setup…" in the tray menu or ``tandem setup``.
+
+It only draws and asks. What it learns and writes goes through ``tandem.onboarding``; what
+it changes in the running app goes through ``SetupHost``.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections.abc import Awaitable, Callable, Coroutine
+from dataclasses import dataclass, field
+from typing import Any, Protocol
+
+from PySide6.QtCore import QEvent, Qt, QUrl, Signal
+from PySide6.QtGui import (
+    QCloseEvent,
+    QDesktopServices,
+    QFont,
+    QGuiApplication,
+    QKeyEvent,
+    QPainter,
+    QPaintEvent,
+    QPalette,
+    QShowEvent,
+)
+from PySide6.QtWidgets import (
+    QButtonGroup,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QSizePolicy,
+    QStackedWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+from tandem import onboarding
+from tandem.config import Config
+from tandem.onboarding import Changes, Hearing, KeyCheck, Mic, PlanState, PlanStatus
+from tandem.ui import native, theme
+from tandem.ui.setup_parts import Button, Choice, Glyph, Picker, Road, TaskRow, VoiceLine
+from tandem.voice.meter import LevelMeter
+from tandem.win import credentials
+
+log = logging.getLogger(__name__)
+
+WIDTH, HEIGHT, MARGIN = 640, 656, 48
+COL = WIDTH - 2 * MARGIN
+STOPS = ("Welcome", "Claude", "Voice", "Try it", "Done")
+WELCOME, CLAUDE, VOICE, TRY, DONE = range(5)
+LOOK_AT_IT_S = 3.0  # let them see the result of the first task before we're back
+CLAUDE_CODE_URL = "https://claude.com/claude-code"
+CONSOLE_URL = "https://platform.claude.com/keys/api-keys"
+
+TASKS = (
+    "Open Notepad and write a haiku about Mondays",
+    "Open Calculator and work out 18% of 240",
+    "Show me where to change my wallpaper",
+)
+
+KEY_PROBLEMS = {
+    KeyCheck.MALFORMED: "That doesn't look like an Anthropic API key. They start with sk-ant-.",
+    KeyCheck.REJECTED: "Anthropic didn't accept that key. Nothing was saved.",
+    KeyCheck.OFFLINE: "Couldn't reach Anthropic to check the key. Nothing was saved. "
+                      "Check your connection and try again.",
+    KeyCheck.FAILED: "Something went wrong while checking the key. Nothing was saved. "
+                     "Try again in a minute.",
+}
+
+
+class SetupHost(Protocol):
+    @property
+    def hotkey_label(self) -> str: ...
+
+    async def apply_setup(self, changes: Changes) -> str:
+        """Save and switch to the new settings. Returns what went wrong, or ""."""
+        ...
+
+    async def run_setup_task(self, task: str) -> bool:
+        """Do one task the way the composer would. True if it finished."""
+        ...
+
+
+def _key_stored() -> bool:
+    return credentials.read_stored_key() is not None
+
+
+@dataclass(frozen=True)
+class SetupServices:
+    """Everything the window asks of this PC, replaceable in tests."""
+
+    plan: Callable[[], PlanStatus] = onboarding.plan_status
+    check_key: Callable[[str], Awaitable[KeyCheck]] = onboarding.check_key
+    key_stored: Callable[[], bool] = _key_stored
+    env_key: Callable[[], bool] = onboarding.env_key
+    store_key: Callable[[str], bool] = credentials.store_key
+    mics: Callable[[], list[Mic]] = onboarding.current_mics
+    hearing: Callable[[], Hearing] = onboarding.hearing
+    model_ready: Callable[[Hearing], bool] = onboarding.speech_model_ready
+    mark_done: Callable[[], None] = onboarding.mark_done
+    meter: Callable[[], LevelMeter] = field(default=LevelMeter)
+
+
+# ============================================================================ words
+
+
+def plan_line(status: PlanStatus | None) -> str:
+    if status is None:
+        return "Checking whether Claude Code is signed in…"
+    if status.state is PlanState.READY:
+        plan = f"your {status.plan} plan" if status.plan else "your Claude plan"
+        return (f"Claude Code is signed in with {plan}. Nothing extra to pay; "
+                "each step takes about 5 to 8 seconds.")
+    if status.state is PlanState.OTHER:
+        return ("Claude Code is signed in, but not with a Claude plan, so its use may be "
+                "billed to that account.")
+    if status.state is PlanState.SIGNED_OUT:
+        return "Claude Code isn't signed in on this PC yet."
+    if status.state is PlanState.MISSING:
+        return "This needs Claude Code, which isn't on this PC."
+    return "Claude Code didn't say whether it's signed in."
+
+
+def hearing_line(kind: Hearing | None, model_ready: bool) -> str:
+    if kind is None:
+        return "Checking what this PC can do…"
+    if kind is Hearing.GPU:
+        text = ("Your graphics card will do the listening, so Claude hears you almost at "
+                "once. It needs about 20 seconds to warm up after each start.")
+        size = "1.6 GB"
+    elif kind is Hearing.CPU:
+        text = "Your processor will do the listening: allow about two seconds a sentence."
+        size = "500 MB"
+    else:
+        text = ("Your processor will do the listening. Your NVIDIA card would be faster; the "
+                "README says how to set it up.")
+        size = "500 MB"
+    return text if model_ready else f"{text} The first start downloads {size}."
+
+
+def wake_line(needs_wake_word: bool) -> str:
+    if not needs_wake_word:
+        return ("You've turned the wake word off, so tandem treats anything it hears as a "
+                "request. “Stop” and “pause” work at any time.")
+    return ("Start with “Hey Claude”, then say what you want in the same breath. Without it, "
+            "tandem ignores the room. “Stop” and “pause” work at any time.")
+
+
+# ============================================================================ text
+
+
+class Text(QLabel):
+    def __init__(self, text: str = "", px: int = 14, *, role: str = "text", bold: bool = False,
+                 display: bool = False, width: int = COL) -> None:
+        super().__init__(text)
+        self._role = role
+        self.setFont(theme.font(px, display=display, weight=QFont.Weight.DemiBold if bold
+                                else QFont.Weight.Normal))
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setWordWrap(True)
+        self.setFixedWidth(width)
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Minimum)
+        self.restyle()
+
+    def set_role(self, role: str) -> None:
+        self._role = role
+        self.restyle()
+
+    def restyle(self) -> None:
+        p = self.palette()
+        p.setColor(QPalette.ColorRole.WindowText, getattr(theme.palette(), self._role))
+        self.setPalette(p)
+
+
+def _column(*, spacing: int = 0) -> tuple[QWidget, QVBoxLayout]:
+    page = QWidget()
+    col = QVBoxLayout(page)
+    col.setContentsMargins(MARGIN, 0, MARGIN, 0)
+    col.setSpacing(spacing)
+    return page, col
+
+
+# ============================================================================ the window
+
+
+class SetupWindow(QWidget):
+    closed = Signal()
+
+    def __init__(self, host: SetupHost, saved: Config,
+                 services: SetupServices | None = None) -> None:
+        super().__init__(None, Qt.WindowType.Window | Qt.WindowType.CustomizeWindowHint
+                         | Qt.WindowType.WindowTitleHint | Qt.WindowType.WindowSystemMenuHint
+                         | Qt.WindowType.WindowMinimizeButtonHint
+                         | Qt.WindowType.WindowCloseButtonHint)
+        self.setWindowTitle("tandem setup")
+        self.setFixedSize(WIDTH, HEIGHT)
+        self._host = host
+        self._saved = saved
+        self._do = services or SetupServices()
+        self._tasks: set[asyncio.Task[None]] = set()
+        self._meter = self._do.meter()
+        self._plan: PlanStatus | None = None
+        self._checking_plan = False
+        self._checking_key = False
+        self._saving = False
+        self._trying = False
+        self._is_closed = False
+        self._key_stored = False  # in Credential Manager on this PC
+        self._env_key = False  # they set backend = "api" and use ANTHROPIC_API_KEY
+        self._replacing = False  # entering another one; the old one stays until it's checked
+        self._new_key = False  # stored here, but the app hasn't been told yet
+        self._hearing: Hearing | None = None
+        self._model_ready = True
+        self._mics_listed = False
+        self._mic_picked = False
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 18, 0, 22)
+        root.setSpacing(0)
+        self.road = Road(STOPS)
+        road_row = QHBoxLayout()
+        road_row.setContentsMargins(MARGIN - 12, 0, MARGIN - 12, 0)
+        road_row.addWidget(self.road)
+        root.addLayout(road_row)
+        root.addSpacing(16)
+        self.pages = QStackedWidget()
+        for build in (self._welcome, self._claude, self._voice, self._try, self._done):
+            self.pages.addWidget(build())
+        root.addWidget(self.pages, 1)
+
+        self.problem = Text(px=13, role="danger")
+        self.problem.hide()
+        problem_row = QHBoxLayout()
+        problem_row.setContentsMargins(MARGIN, 0, MARGIN, 8)
+        problem_row.addWidget(self.problem)
+        root.addLayout(problem_row)
+        self.back = Button("Back")
+        self.back.clicked.connect(self.go_back)
+        self.next = Button("Next", primary=True)
+        self.next.clicked.connect(self.go_next)
+        foot = QHBoxLayout()
+        foot.setContentsMargins(MARGIN - 12, 0, MARGIN, 0)
+        foot.addWidget(self.back)
+        foot.addStretch(1)
+        foot.addWidget(self.next)
+        root.addLayout(foot)
+
+        app = QGuiApplication.instance()
+        if isinstance(app, QGuiApplication):
+            app.styleHints().colorSchemeChanged.connect(self._restyle)
+        self._restyle()
+        self._show_page(WELCOME)
+
+    # ------------------------------------------------------------------ pages
+
+    def _welcome(self) -> QWidget:
+        page, col = _column()
+        col.addWidget(Text("Claude drives. You hold the brakes.", 27, bold=True, display=True))
+        col.addSpacing(8)
+        col.addWidget(Text("Tell Claude what you want done on this PC, then watch it use the "
+                           "mouse and keyboard. You can stop it at any moment.", 15,
+                           role="text_2"))
+        col.addSpacing(22)
+        for kind, title, body in (
+            ("move", "Move the mouse or press a key",
+             "Claude stops at once and hands you control. Press Resume to carry on."),
+            ("esc", "Press Esc twice", "That ends the task."),
+            ("check", "Claude checks with you first",
+             "Before it sends, submits or deletes something, you see the step and can stop it. "
+             "Paying, buying and deleting for good wait for your yes."),
+            ("secret", "Passwords stay yours",
+             "At password, PIN and card fields Claude hands over, then continues once you've "
+             "typed them."),
+        ):
+            row = QHBoxLayout()
+            row.setSpacing(18)
+            row.addWidget(Glyph(kind), 0, Qt.AlignmentFlag.AlignTop)
+            words = QVBoxLayout()
+            words.setSpacing(2)
+            words.addWidget(Text(title, 15, bold=True, width=COL - 80))
+            words.addWidget(Text(body, 13, role="text_2", width=COL - 80))
+            row.addLayout(words, 1)
+            col.addLayout(row)
+            col.addSpacing(16)
+        col.addStretch(1)
+        col.addWidget(Text("While it works, pictures of your screen are sent to Claude. tandem "
+                           "doesn't save them.", 13, role="text_2"))
+        col.addSpacing(14)
+        return page
+
+    def _claude(self) -> QWidget:
+        page, col = _column()
+        # Their own Claude Code is only here for someone who wrote backend = "cli" themselves.
+        self._offer_plan = self._saved.backend == "cli"
+        col.addWidget(Text("How should tandem reach Claude?" if self._offer_plan else
+                           "Connect tandem to Claude", 27, bold=True, display=True))
+        col.addSpacing(20)
+        self.use_plan = Choice("My Claude plan", plan_line(None), COL)
+        self.use_key = Choice(
+            "An Anthropic API key",
+            "Faster: Claude starts moving while it's still writing. You pay Anthropic for what "
+            "you use.", COL)
+        self.about_key = Text("tandem uses the Claude API with a key of your own, and you pay "
+                              "Anthropic for what you use. You can make a key in the Claude "
+                              "Console.", 15, role="text_2", width=COL)
+        self._brains = QButtonGroup(self)
+        for choice in (self.use_plan, self.use_key):
+            self._brains.addButton(choice)
+        self.use_plan.toggled.connect(self._sync_claude)
+
+        self.sign_in = QWidget()
+        inner = QVBoxLayout(self.sign_in)
+        inner.setContentsMargins(46, 12, 0, 0)
+        inner.setSpacing(8)
+        self.sign_in_help = Text(px=13, role="text_2", width=COL - 46)
+        inner.addWidget(self.sign_in_help)
+        self.command = QLineEdit()
+        self.command.setReadOnly(True)
+        self.command.setFixedHeight(36)
+        self.command.setAccessibleName("Command to sign in to Claude Code")
+        self.copy = Button("Copy")
+        self.copy.clicked.connect(self._copy_command)
+        self.get_claude = Button("Get Claude Code")
+        self.get_claude.clicked.connect(
+            lambda: QDesktopServices.openUrl(QUrl(CLAUDE_CODE_URL)))
+        self.check_again = Button("Check again")
+        self.check_again.clicked.connect(self.check_plan)
+        line = QHBoxLayout()
+        line.setSpacing(4)
+        line.addWidget(self.command, 1)
+        line.addWidget(self.copy)
+        inner.addLayout(line)
+        more = QHBoxLayout()
+        more.setSpacing(4)
+        more.setContentsMargins(0, 0, 0, 0)
+        more.addWidget(self.get_claude)
+        more.addWidget(self.check_again)
+        more.addStretch(1)
+        inner.addLayout(more)
+
+        self.key_box = QWidget()
+        inner = QVBoxLayout(self.key_box)
+        inner.setContentsMargins(46 if self._offer_plan else 0, 12, 0, 0)
+        inner.setSpacing(8)
+        self.key = QLineEdit()
+        self.key.setEchoMode(QLineEdit.EchoMode.Password)
+        self.key.setInputMethodHints(Qt.InputMethodHint.ImhSensitiveData
+                                     | Qt.InputMethodHint.ImhNoPredictiveText
+                                     | Qt.InputMethodHint.ImhNoAutoUppercase)
+        self.key.setMaxLength(400)
+        self.key.setFixedHeight(36)
+        self.key.setPlaceholderText("Paste your key (sk-ant-…)")
+        self.key.setAccessibleName("Anthropic API key")
+        self.key.returnPressed.connect(self.save_key)
+        self.key.textChanged.connect(self._sync_claude)
+        self.save_key_button = Button("Check and save")
+        self.save_key_button.clicked.connect(self.save_key)
+        line = QHBoxLayout()
+        line.setSpacing(4)
+        line.addWidget(self.key, 1)
+        line.addWidget(self.save_key_button)
+        inner.addLayout(line)
+        self.key_note = Text(px=13, role="text_2", width=COL - 46)
+        inner.addWidget(self.key_note)
+        self.replace_key = Button("Use a different key")
+        self.replace_key.clicked.connect(self._replace_key)
+        self.get_key = Button("Open the Claude Console")
+        self.get_key.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(CONSOLE_URL)))
+        under = QHBoxLayout()
+        under.setSpacing(4)
+        under.addWidget(self.replace_key)
+        under.addWidget(self.get_key)
+        under.addStretch(1)
+        inner.addLayout(under)
+
+        if self._offer_plan:
+            col.addWidget(self.use_plan)
+            col.addWidget(self.sign_in)
+            col.addSpacing(12)
+            col.addWidget(self.use_key)
+        else:
+            for w in (self.use_plan, self.sign_in, self.use_key):
+                w.setParent(page)
+                w.hide()
+            col.addWidget(self.about_key)
+        self.about_key.setVisible(not self._offer_plan)
+        col.addWidget(self.key_box)
+        col.addStretch(1)
+        return page
+
+    def _voice(self) -> QWidget:
+        page, col = _column()
+        col.addWidget(Text("Do you want to talk to it?", 27, bold=True, display=True))
+        col.addSpacing(20)
+        self.type_only = Choice("Just type",
+                                f"Press {self._host.hotkey_label} and write what you want done.",
+                                COL)
+        self.talk = Choice("Type or talk",
+                           "Speech becomes text on this PC. The sound never leaves it.", COL)
+        self._ways = QButtonGroup(self)
+        for choice in (self.type_only, self.talk):
+            self._ways.addButton(choice)
+        (self.talk if self._saved.voice.enabled else self.type_only).setChecked(True)
+        self.talk.toggled.connect(self._sync_voice)
+        col.addWidget(self.type_only)
+        col.addSpacing(12)
+        col.addWidget(self.talk)
+
+        self.mic_box = QWidget()
+        inner = QVBoxLayout(self.mic_box)
+        inner.setContentsMargins(46, 14, 0, 0)
+        inner.setSpacing(0)
+        self.mic = Picker(COL - 46)
+        self.mic.setAccessibleName("Microphone")
+        self.mic.activated.connect(self._pick_mic)
+        inner.addWidget(self.mic)
+        inner.addSpacing(6)
+        self.line = VoiceLine(COL - 46, self._meter.take)
+        self.line.on_heard = self._sync_mic_note
+        inner.addWidget(self.line)
+        self.mic_note = Text(px=13, role="text_2", width=COL - 46)
+        inner.addWidget(self.mic_note)
+        inner.addSpacing(14)
+        inner.addWidget(Text(wake_line(self._saved.voice.require_wake_word), 13,
+                             width=COL - 46))
+        inner.addSpacing(8)
+        self.hearing_note = Text(px=13, role="text_2", width=COL - 46)
+        inner.addWidget(self.hearing_note)
+        col.addWidget(self.mic_box)
+        col.addStretch(1)
+        self._mic_ok: bool | None = None
+        return page
+
+    def _try(self) -> QWidget:
+        page, col = _column()
+        col.addWidget(Text("Give it something small", 27, bold=True, display=True))
+        col.addSpacing(8)
+        col.addWidget(Text("Pick one, then let go of the mouse. Claude's own cursor takes over, "
+                           "and the pill at the bottom of your screen says what it's doing.",
+                           15, role="text_2"))
+        col.addSpacing(22)
+        self.rows = [TaskRow(task, COL) for task in TASKS]
+        for task, row in zip(TASKS, self.rows, strict=True):
+            row.clicked.connect(lambda _=False, task=task: self.try_task(task))
+            col.addWidget(row)
+            col.addSpacing(10)
+        col.addSpacing(10)
+        self.own_task = Text(px=13, role="text_2")
+        col.addWidget(self.own_task)
+        col.addStretch(1)
+        return page
+
+    def _done(self) -> QWidget:
+        page, col = _column()
+        self.done_title = Text("You're set.", 27, bold=True, display=True)
+        col.addWidget(self.done_title)
+        col.addSpacing(8)
+        self.done_text = Text(px=15, role="text_2")
+        col.addWidget(self.done_text)
+        col.addSpacing(18)
+        col.addWidget(Text("tandem waits in the tray, next to the clock. Right-click its icon to "
+                           "change the speed, turn voice on or off, or open this setup again.",
+                           15, role="text_2"))
+        col.addStretch(1)
+        return page
+
+    # ------------------------------------------------------------------ moving about
+
+    @property
+    def page(self) -> int:
+        return self.pages.currentIndex()
+
+    def begin(self) -> None:
+        """Show the window and start finding out what this PC has."""
+        screen = QGuiApplication.primaryScreen()
+        if screen is not None:
+            area = screen.availableGeometry()
+            self.move(area.center().x() - WIDTH // 2, area.center().y() - HEIGHT // 2 - 16)
+        self.show()
+        self.raise_()
+        self.activateWindow()
+        self._spawn(self._look_around())
+
+    async def _look_around(self) -> None:
+        self._key_stored = await asyncio.to_thread(self._do.key_stored)
+        self._env_key = self._saved.backend == "api" and self._do.env_key()
+        if self._brains.checkedButton() is None:
+            (self.use_plan if self._offer_plan else self.use_key).setChecked(True)
+        self._sync_claude()
+        if self._offer_plan:
+            self.check_plan()
+        self._hearing = await asyncio.to_thread(self._do.hearing)
+        self._model_ready = await asyncio.to_thread(self._do.model_ready, self._hearing)
+        self._sync_voice_notes()
+
+    def go_next(self) -> None:
+        if not self.next.isEnabled() or self._saving or self._trying:
+            return
+        if self.page == VOICE:
+            self._saving = True  # now, not when it gets going: a second click is one too many
+            self._sync_next()
+            self._spawn(self._save())
+        elif self.page == DONE:
+            self.close()
+        else:
+            self._show_page(self.page + 1)
+
+    def go_back(self) -> None:
+        if self.page > WELCOME and not self._saving and not self._trying:
+            self._show_page(self.page - 1)
+
+    def _show_page(self, index: int) -> None:
+        self.problem.hide()
+        self.pages.setCurrentIndex(index)
+        self.road.go(index)
+        self.road.set_baton(*((1.0, 1.0) if index == DONE else (0.0, 1.0)))
+        self.back.setVisible(index not in (WELCOME, DONE))
+        self.next.setText({VOICE: "Save and continue", TRY: "Skip this",
+                           DONE: "Close"}.get(index, "Next"))
+        self.next.updateGeometry()
+        if index == TRY:
+            talk = (" Or say “Hey Claude” and the request, once the pill says it's listening."
+                    if self.talk.isChecked() else "")
+            self.own_task.setText(f"To ask for something else, press "
+                                  f"{self._host.hotkey_label} and type it.{talk}")
+        if index == DONE:
+            self.done_text.setText(f"Press {self._host.hotkey_label} in any app and tell Claude "
+                                   "what you want done.")
+        self._sync_claude()
+        self._sync_voice()
+        self.next.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def _sync_next(self) -> None:
+        ok = not (self._saving or self._trying)
+        if self.page == CLAUDE:
+            ok = ok and self._claude_ready()
+        self.next.setEnabled(ok)
+
+    def _say_problem(self, text: str) -> None:
+        self.problem.setText(text)
+        self.problem.setVisible(bool(text))
+
+    # ------------------------------------------------------------------ Claude
+
+    def _claude_ready(self) -> bool:
+        if self.use_key.isChecked():
+            # Something typed but not checked yet is not what "Next" would use.
+            return (self._key_stored or self._env_key) and not self.key.text().strip()
+        # If Claude Code didn't answer, don't stand in the way: the first task will tell.
+        return self._plan is not None and (self._plan.usable
+                                           or self._plan.state is PlanState.UNKNOWN)
+
+    def check_plan(self) -> None:
+        if not self._checking_plan:
+            self._checking_plan = True
+            self._sync_claude()
+            self._spawn(self._check_plan())
+
+    async def _check_plan(self) -> None:
+        try:
+            self._plan = await asyncio.to_thread(self._do.plan)
+        finally:
+            self._checking_plan = False
+        self._sync_claude()
+
+    def _sync_claude(self) -> None:
+        status, plan = self._plan, self.use_plan.isChecked()
+        self.use_plan.set_body(plan_line(status))
+        state = status.state if status is not None else None
+        ask = plan and state in (PlanState.SIGNED_OUT, PlanState.MISSING, PlanState.UNKNOWN)
+        self.sign_in.setVisible(ask)
+        if status is not None and ask:
+            missing = state is PlanState.MISSING
+            self.sign_in_help.setText(
+                "Install it, sign in, then come back here." if missing else
+                "Paste this into your own terminal (PowerShell) and sign in there. When you "
+                "come back, tandem checks again.")
+            self.command.setText(status.login_command)
+            self.command.setCursorPosition(0)
+            self.command.setVisible(not missing)
+            self.copy.setVisible(not missing)
+            self.get_claude.setVisible(missing)
+        self.check_again.setText("Checking…" if self._checking_plan else "Check again")
+        self.check_again.setEnabled(not self._checking_plan)
+
+        self.key_box.setVisible(self.use_key.isChecked())
+        entering = self._replacing or not (self._key_stored or self._env_key)
+        for w in (self.key, self.save_key_button):
+            w.setVisible(entering)
+        self.replace_key.setVisible(not entering)
+        self.get_key.setVisible(entering)
+        self.key.setEnabled(not self._checking_key)
+        self.save_key_button.setEnabled(bool(self.key.text().strip()) and not self._checking_key)
+        self.save_key_button.setText("Checking…" if self._checking_key else "Check and save")
+        if not entering:
+            self._note_key("A key is saved in Windows Credential Manager on this PC."
+                           if self._key_stored else
+                           "tandem uses the key in your ANTHROPIC_API_KEY variable.")
+        elif not self.key_note.text() or self.key.text():
+            self._note_key("tandem checks it with a free request and keeps it in Windows "
+                           "Credential Manager, never in a file.")
+        self._sync_next()
+
+    def _note_key(self, text: str, role: str = "text_2") -> None:
+        self.key_note.setText(text)
+        self.key_note.set_role(role)
+
+    def _copy_command(self) -> None:
+        QGuiApplication.clipboard().setText(self.command.text())
+        self.copy.setText("Copied")
+
+    def _replace_key(self) -> None:
+        self._replacing = True
+        self._sync_claude()
+        self.key.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def save_key(self) -> None:
+        if self.key.text().strip() and not self._checking_key:
+            self._checking_key = True
+            self._sync_claude()
+            # That disables the field, and Qt moves the focus on to "Back", where this very
+            # Enter would press it.
+            self.setFocus(Qt.FocusReason.OtherFocusReason)
+            self._spawn(self._save_key(self.key.text().strip()))
+
+    async def _save_key(self, key: str) -> None:
+        problem = "Windows Credential Manager didn't accept the key. Nothing was saved."
+        try:
+            result = await self._do.check_key(key)
+            if result is not KeyCheck.OK:
+                problem = KEY_PROBLEMS[result]
+            else:
+                before = self._new_key
+                self._new_key = True  # before it is written: they may close the window now
+                if await asyncio.to_thread(self._do.store_key, key):
+                    self._key_stored, self._replacing, problem = True, False, ""
+                else:
+                    self._new_key = before
+        except Exception as exc:
+            log.warning("saving the API key failed: %s", type(exc).__name__)
+            problem = KEY_PROBLEMS[KeyCheck.FAILED]
+        finally:
+            self._checking_key = False
+        self.key.clear()
+        self._sync_claude()
+        if not problem:
+            self.next.setFocus(Qt.FocusReason.OtherFocusReason)
+        else:
+            self._note_key(problem, "danger")
+            self.key.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    # ------------------------------------------------------------------ voice
+
+    def _sync_voice(self) -> None:
+        listening = self.page == VOICE and self.talk.isChecked() and not self._is_closed
+        self.mic_box.setVisible(self.talk.isChecked())
+        self._sync_voice_notes()
+        if listening:
+            if not self.line._frame.isActive():
+                self._spawn(self._listen())
+        else:
+            self.line.stop()
+            self._meter.close()
+
+    async def _listen(self) -> None:
+        """Only once they've chosen to talk: that is when the microphone is first opened."""
+        self._mic_ok = None
+        self.line.start()
+        self._sync_mic_note()
+        if not self._mics_listed:
+            self._mics_listed = True
+            mics = await asyncio.wrap_future(self._meter.run(self._do.mics))
+            wanted = self._saved.voice.mic_name
+            chosen = next((i for i, m in enumerate(mics)
+                           if wanted and wanted.lower() in m.name.lower()), 0 if mics else -1)
+            if wanted and (chosen < 0 or not mics[chosen].name):
+                mics.append(Mic(f"{wanted} (not connected)", wanted))
+                chosen = len(mics) - 1
+            for m in mics:
+                self.mic.addItem(m.label, m.name)
+            self.mic.setCurrentIndex(chosen)
+            self.mic.setEnabled(bool(mics))
+        await self._open_mic()
+
+    async def _open_mic(self) -> None:
+        name = str(self.mic.currentData() or "")
+        ok = self.mic.count() > 0 and await asyncio.wrap_future(self._meter.open(name))
+        if name != str(self.mic.currentData() or ""):
+            return  # another one was picked meanwhile, and is being opened
+        if self.page != VOICE or not self.talk.isChecked() or self._is_closed:
+            self._meter.close()  # they moved on while it was opening
+            return
+        self._mic_ok = ok
+        self._sync_mic_note()
+
+    def _pick_mic(self, _index: int) -> None:
+        self._mic_picked = True
+        self._mic_ok = None
+        self.line.start()
+        self._sync_mic_note()
+        self._spawn(self._open_mic())
+
+    def _sync_mic_note(self) -> None:
+        role = "text_2"
+        if self._mic_ok is None:
+            text = "Opening the microphone…"
+        elif not self.mic.count():
+            text, role = "Windows doesn't list any microphone.", "danger"
+        elif not self._mic_ok:
+            text, role = ("This one couldn't be opened. Pick another, or check that Windows lets "
+                          "desktop apps use the microphone."), "danger"
+        elif self.line.heard:
+            text, role = "That's you. This microphone works.", "text"
+        else:
+            text = "Say something. The line should move with your voice."
+        self.mic_note.setText(text)
+        self.mic_note.set_role(role)
+
+    def _sync_voice_notes(self) -> None:
+        self.hearing_note.setText(hearing_line(self._hearing, self._model_ready))
+
+    # ------------------------------------------------------------------ saving and trying
+
+    def _brain_change(self) -> Changes:
+        return {("", "backend"): onboarding.brain_setting(
+            "key" if self.use_key.isChecked() else "plan", now=self._saved.backend)}
+
+    def unsaved(self) -> Changes:
+        """What the app still has to be told once the window is closed. A key that was saved
+        here must not lie around to be billed from the next start on, unannounced."""
+        return self._brain_change() if self._new_key else {}
+
+    def changes(self) -> Changes:
+        talk = self.talk.isChecked()
+        out: Changes = {**self._brain_change(), ("voice", "enabled"): talk}
+        if talk and self._mic_picked:
+            out["voice", "mic_name"] = str(self.mic.currentData() or "")
+        return out
+
+    async def _save(self) -> None:
+        self._say_problem("")
+        self.line.stop()
+        self._meter.close()  # before voice mode opens the same microphone
+        try:
+            problem = await self._host.apply_setup(self.changes())
+        except Exception as exc:
+            log.exception("applying the setup failed")
+            problem = f"Couldn't switch to these settings ({type(exc).__name__})."
+        finally:
+            self._saving = False
+        if problem:
+            self._sync_voice()
+            self._sync_next()
+            self._say_problem(problem)
+            return
+        self._new_key = False
+        self._do.mark_done()
+        self._show_page(TRY)
+
+    def try_task(self, task: str) -> None:
+        if not self._trying:
+            self._trying = True
+            self._sync_next()
+            self._spawn(self._try_task(task))
+
+    async def _try_task(self, task: str) -> None:
+        self.road.set_baton(1.0, 0.0)
+        self.hide()  # out of Claude's way
+        ok = False
+        try:
+            ok = await self._host.run_setup_task(task)
+            await asyncio.sleep(LOOK_AT_IT_S)
+        except Exception:
+            log.exception("the first task failed")
+        finally:
+            self._trying = False
+        self._show_page(DONE)
+        self.done_title.setText("You're set." if ok else "tandem is ready, but that one "
+                                                         "didn't finish.")
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self.show()
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, False)
+
+    # ------------------------------------------------------------------ plumbing
+
+    def _spawn(self, work: Coroutine[Any, Any, None]) -> None:
+        async def guarded() -> None:
+            try:
+                await work
+            except Exception:
+                log.exception("setup step failed")
+
+        def finished(done: asyncio.Task[None]) -> None:
+            self._tasks.discard(done)
+            work.close()  # in case the window was closed before it even began
+
+        task = asyncio.ensure_future(guarded())
+        self._tasks.add(task)
+        task.add_done_callback(finished)
+
+    def _restyle(self, *_: object) -> None:
+        pal = theme.palette()
+        qp = self.palette()
+        qp.setColor(QPalette.ColorRole.Window, pal.paper)
+        self.setPalette(qp)
+        for text in self.findChildren(Text):
+            text.restyle()
+        self.mic.restyle()
+        field_css = (
+            f"QLineEdit {{ background: {theme.mix(pal.paper, pal.text, 0.05).name()};"
+            f" color: {pal.text.name()}; border: 1px solid "
+            f"{theme.mix(pal.paper, pal.text, 0.16).name()}; border-radius: 8px;"
+            f" padding: 0 10px; selection-background-color: "
+            f"{theme.mix(pal.paper, pal.ink, 0.35).name()}; selection-color: "
+            f"{pal.text.name()}; }}"
+            f"QLineEdit:focus {{ border-color: {pal.text_2.name()}; }}")
+        for box in (self.key, self.command):
+            box.setStyleSheet(field_css)
+            box.setFont(theme.font(14))
+        self._tint()
+        self.update()
+
+    def _tint(self) -> None:
+        pal = theme.palette()
+        c, t = pal.paper, pal.text_2
+        native.tint_title_bar(int(self.winId()), (c.red(), c.green(), c.blue()),
+                              (t.red(), t.green(), t.blue()), dark=pal.dark)
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        p = QPainter(self)
+        p.fillRect(self.rect(), theme.palette().paper)
+        p.end()
+
+    def showEvent(self, event: QShowEvent) -> None:
+        super().showEvent(event)
+        self._tint()
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            focus = self.focusWidget()
+            if isinstance(focus, (Button, TaskRow)) and focus.isEnabled():
+                focus.click()
+            elif self.page != TRY:
+                self.go_next()
+            return
+        super().keyPressEvent(event)
+
+    def changeEvent(self, event: QEvent) -> None:
+        super().changeEvent(event)
+        if (event.type() == QEvent.Type.ActivationChange and self.isActiveWindow()
+                and self.page == CLAUDE and self.use_plan.isChecked()
+                and self._plan is not None and not self._plan.usable):
+            self.check_plan()  # back from signing in, perhaps
+
+    def closeEvent(self, event: QCloseEvent) -> None:
+        if not self._is_closed:
+            self._is_closed = True
+            self.line.stop()
+            self._meter.shutdown()
+            if self._claude_ready():
+                self._do.mark_done()  # tandem can work as it is: don't ask again
+            for task in list(self._tasks):
+                task.cancel()
+            self.key.clear()
+            self.closed.emit()
+        super().closeEvent(event)
