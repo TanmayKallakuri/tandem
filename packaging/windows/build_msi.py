@@ -54,6 +54,8 @@ PUBLISHER = "Tanmay Kallakuri"
 CSC = Path(os.environ.get("SYSTEMROOT", r"C:\Windows"),
            r"Microsoft.NET\Framework64\v4.0.30319\csc.exe")
 
+# Leaves about 100 of Windows' 260 characters for "C:\\Users\\<name>\\...\\tandem-app\\".
+MAX_PATH_IN_APP = 160
 LEFT_OUT = ("av",)  # its wheel carries GPL libraries; msi/av_stub.py stands in
 # All of PySide6 that tandem loads. check_msi.ps1 loads every file kept here.
 PYSIDE_KEPT = (
@@ -257,8 +259,14 @@ def stage_app(source: Path, work: Path, commit: str, version: str) -> tuple[Path
     # Compiled here, with made-up paths, so that nothing is written after installing and no
     # folder of this PC ends up inside.
     python = runtime / "python.exe"
-    run(python, "-I", "-m", "compileall", "-q", "-j", "2", "--invalidation-mode",
-        "unchecked-hash", "-s", stage, "-p", "tandem-app", site)
+    compile_all = [python, "-I", "-m", "compileall", "-q", "-j", "2", "--invalidation-mode",
+                   "unchecked-hash", "-s", stage, "-p", "tandem-app"]
+    # Its names are so long that with __pycache__ in the path they pass Windows' 260 characters
+    # for some people. So only the compiled files, in the same place as the sources were.
+    run(*compile_all, "-b", site / "anthropic")
+    for path in (site / "anthropic").rglob("*.py"):
+        path.unlink()
+    run(*compile_all, site)
     icon = work / "tandem.ico"
     run(python, "-I", "-B", source / "msi" / "make_icon.py", icon)
     build_launcher(source, stage, work, version, icon)
@@ -356,12 +364,12 @@ def main() -> int:
     for stale in (args.out / name, args.out / "msi.json"):
         stale.unlink(missing_ok=True)  # a failed build must not leave one that looks like this
 
-    with tempfile.TemporaryDirectory(prefix="tandem-msi-", ignore_cleanup_errors=True) as tmp:
+    with tempfile.TemporaryDirectory(prefix="tm-", ignore_cleanup_errors=True) as tmp:
         work = Path(tmp).resolve()
         source = checkout(commit, work / "commit")
         stage, icon = stage_app(source, work, commit, version)
         msi = build_msi(source, stage, icon, work, version)
-        image = work / "image"
+        image = work / "i"  # short: an .msi can't write paths over 260 characters
         app = unpack(msi, image)
         if files_of(app) != files_of(stage):
             raise SystemExit("The .msi does not hold the files that were put in.")
@@ -370,6 +378,9 @@ def main() -> int:
             return 1
         data = msi.read_bytes()
         files = files_of(stage)
+        longest = max(map(len, files))
+        if longest > MAX_PATH_IN_APP:
+            raise SystemExit(f"A file's path is {longest} characters: too long for some PCs")
         installed = sum((stage / f).stat().st_size for f in files)
         args.out.mkdir(parents=True, exist_ok=True)
         (args.out / name).write_bytes(data)
