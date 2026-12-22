@@ -53,8 +53,9 @@ class WatchLogic:
         self.armed = False
 
     def set_session_active(self, active: bool) -> None:
+        if active != self.session_active:  # a request that becomes a task keeps the first Esc
+            self._last_esc = None
         self.session_active = active
-        self._last_esc = None
 
     def _can_take_over(self) -> bool:
         return self.armed and not self._taken
@@ -138,6 +139,7 @@ WH_KEYBOARD_LL = 13
 WH_MOUSE_LL = 14
 WM_QUIT = 0x0012
 WM_HOTKEY = 0x0312
+WM_RENEW_HOOKS = 0x8001  # WM_APP + 1, ours
 WM_KEYDOWN = 0x0100
 WM_SYSKEYDOWN = 0x0104
 WM_MOUSEMOVE = 0x0200
@@ -301,7 +303,10 @@ class InputWatchdog(InputWatch):
 
     def set_session_active(self, active: bool) -> None:
         with self._lock:
+            starts = active and not self._logic.session_active
             self._logic.set_session_active(active)
+        if starts and self._thread_id:
+            _user32.PostThreadMessageW(self._thread_id, WM_RENEW_HOOKS, 0, 0)
 
     # ----- lifecycle
 
@@ -342,15 +347,13 @@ class InputWatchdog(InputWatch):
     # ----- hook thread
 
     def _run(self) -> None:
-        mouse_hook = kbd_hook = None
+        hooks: list[int] = []
         try:
             msg = _MSG()
             _user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, PM_NOREMOVE)  # make a queue
             self._thread_id = _kernel32.GetCurrentThreadId()
-            hmod = _kernel32.GetModuleHandleW(None)
-            mouse_hook = _user32.SetWindowsHookExW(WH_MOUSE_LL, self._mouse_proc, hmod, 0)
-            kbd_hook = _user32.SetWindowsHookExW(WH_KEYBOARD_LL, self._kbd_proc, hmod, 0)
-            if not mouse_hook or not kbd_hook:
+            hooks = self._install_hooks()
+            if len(hooks) < 2:
                 self._startup_error = (
                     f"could not install input hooks (error {ctypes.get_last_error()})"
                 )
@@ -367,6 +370,8 @@ class InputWatchdog(InputWatch):
                     cb = self._hotkey_callbacks().get(int(msg.wParam))
                     if cb is not None:
                         self._safe(cb)
+                elif msg.message == WM_RENEW_HOOKS:
+                    hooks = self._renew_hooks(hooks)
         except Exception as e:
             if not self._startup_error and not self._ready.is_set():
                 self._startup_error = f"watchdog failed to start: {e}"
@@ -374,11 +379,22 @@ class InputWatchdog(InputWatch):
             for hid in self._registered_ids:
                 _user32.UnregisterHotKey(None, hid)
             self._registered_ids = []
-            if mouse_hook:
-                _user32.UnhookWindowsHookEx(mouse_hook)
-            if kbd_hook:
-                _user32.UnhookWindowsHookEx(kbd_hook)
+            for hook in hooks:
+                _user32.UnhookWindowsHookEx(hook)
             self._ready.set()
+
+    def _install_hooks(self) -> list[int]:
+        hmod = _kernel32.GetModuleHandleW(None)
+        found = [_user32.SetWindowsHookExW(kind, proc, hmod, 0) for kind, proc in
+                 ((WH_MOUSE_LL, self._mouse_proc), (WH_KEYBOARD_LL, self._kbd_proc))]
+        return [hook for hook in found if hook]
+
+    def _renew_hooks(self, old: list[int]) -> list[int]:
+        """Windows drops a hook that answered too slowly once too often (a busy PC) and tells
+        nobody. Esc and taking over must work in every task, so each one gets fresh hooks."""
+        for hook in old:  # first: with both in place, one Esc would count as two
+            _user32.UnhookWindowsHookEx(hook)
+        return self._install_hooks()
 
     @staticmethod
     def _safe(fn: Callable[..., None], *args: object) -> None:

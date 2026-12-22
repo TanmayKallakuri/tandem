@@ -6,7 +6,9 @@ Anthropic.
 
 YOU NEED
   - Windows 11 (64-bit, Intel or AMD processor)
-  - Python 3.13 from python.org
+  - Python 3.13: "Windows installer (64-bit)" on this page:
+    https://www.python.org/downloads/release/python-31317/
+    (newer 3.13 versions have no installer, and 3.14 or 3.15 won't work)
   - An Anthropic API key (made in the Claude Console,
     platform.claude.com/keys/api-keys; Anthropic bills that key for what
     tandem uses)

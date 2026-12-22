@@ -1,6 +1,10 @@
+import time
+
 import pytest
 
-from tandem.watchdog import WatchLogic, parse_hotkey
+from tandem import watchdog
+from tandem.config import Config
+from tandem.watchdog import InputWatchdog, WatchLogic, parse_hotkey
 
 ESC = 0x1B
 
@@ -153,6 +157,47 @@ def test_session_inactive_clears_pending_esc():
     assert lg.on_key_down(ESC, False, 1.1) == ["esc_once"]
 
 
+def test_an_esc_while_a_request_becomes_a_task_still_counts():
+    lg = make()
+    lg.set_session_active(True)
+    assert lg.on_key_down(ESC, False, 1.0) == ["esc_once"]
+    lg.set_session_active(True)  # the request is a task now
+    assert lg.on_key_down(ESC, False, 1.1) == ["stop"]
+
+
+def test_there_is_time_to_read_the_hint_between_two_escs():
+    lg = make(esc=Config().double_esc_s)
+    lg.set_session_active(True)
+    assert lg.on_key_down(ESC, False, 10.0) == ["esc_once"]  # "Press Esc again to stop"
+    assert lg.on_key_down(ESC, False, 12.0) == ["stop"]
+
+
+def test_every_task_gets_fresh_hooks():
+    wd = InputWatchdog(
+        hotkey="f24", takeover_move_px=40, double_esc_s=0.5,
+        on_takeover=lambda _r: None, on_esc_once=lambda: None, on_stop=lambda: None,
+        on_hotkey=lambda: None, on_hotkey_error=lambda _m: None,
+    )  # fmt: skip
+    made: list[list[int]] = []
+    removed: list[int] = []
+    wd._install_hooks = lambda: made.append([len(made) * 2 + 1, len(made) * 2 + 2]) or made[-1]
+    unhook = watchdog._user32.UnhookWindowsHookEx
+    watchdog._user32.UnhookWindowsHookEx = removed.append
+    try:
+        wd.start()
+        wd.set_session_active(True)
+        wd.set_session_active(True)  # the same task
+        for _ in range(100):
+            if len(made) == 2:
+                break
+            time.sleep(0.01)
+        assert made == [[1, 2], [3, 4]] and removed == [1, 2]
+    finally:
+        wd.stop()
+        watchdog._user32.UnhookWindowsHookEx = unhook
+    assert removed == [1, 2, 3, 4]
+
+
 def test_parse_hotkey():
     assert parse_hotkey("ctrl+alt+space") == (0x2 | 0x1, 0x20)
     assert parse_hotkey("Win+Shift+F9") == (0x8 | 0x4, 0x78)
@@ -193,8 +238,6 @@ def test_register_hotkeys_error_callback_exception_swallowed():
 
 
 def test_watchdog_plan_and_callbacks_distinct_ids():
-    from tandem.watchdog import InputWatchdog
-
     hits = []
     wd = InputWatchdog(
         hotkey="ctrl+alt+space", takeover_move_px=40, double_esc_s=0.5,
@@ -211,8 +254,6 @@ def test_watchdog_plan_and_callbacks_distinct_ids():
 
 
 def test_watchdog_without_extras_is_unchanged():
-    from tandem.watchdog import InputWatchdog
-
     wd = InputWatchdog(
         hotkey="f9", takeover_move_px=40, double_esc_s=0.5,
         on_takeover=lambda _r: None, on_esc_once=lambda: None, on_stop=lambda: None,

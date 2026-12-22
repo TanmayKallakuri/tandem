@@ -478,12 +478,14 @@ class App:
             if asked != self._interrupts or self._closing:
                 return  # stopped while it was waiting its turn
             self._requesting, self._request_asked = True, asked
+            self.watchdog.set_session_active(True)  # Esc works from here on
             try:
                 if self.running and await self._join_running(text, asked):
                     return
                 await self._submit_idle(text, speed, asked)
             finally:
                 self._requesting = False
+                self.watchdog.set_session_active(self.running)
 
     async def _join_running(self, text: str, asked: int) -> bool:
         """Hand ``text`` to the running task. False if that task ended before it could
@@ -592,7 +594,7 @@ class App:
                                                fg_hwnd_at_frame=fg_hwnd or None)
             finally:
                 self.watchdog.disarm()
-                self.watchdog.set_session_active(False)
+                self.watchdog.set_session_active(self._requesting)
                 if self.control.paused:
                     self.control.begin_task()  # nothing is left to resume
                 self.surface.set_state(SessionState.IDLE)  # gives the real cursor back
@@ -899,7 +901,7 @@ class App:
             self.loop.create_task(self._submit(route.text, None, self._interrupts))
 
     def on_esc_once(self) -> None:
-        if self.running or self._local_running:
+        if self.running or self._local_running or self._requesting:
             skipped = self.qt_reviewer.drop_countdown()  # don't run it while they reach for the 2nd
             self.surface.narrate("Skipped that step. Press Esc again to stop" if skipped else
                                  "Press Esc again to stop")

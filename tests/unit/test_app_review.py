@@ -41,6 +41,8 @@ def make_app(*, running=False) -> App:
     app.cfg = SimpleNamespace(dry_run=False, monitor=0, voice=VoiceConfig(), approvals="ask")
     app.control = Control()
     app.surface = app.qt_surface = Surface()
+    app.watchdog = SimpleNamespace(set_session_active=lambda on: None, arm=lambda: None,
+                                   disarm=lambda: None)
     app.screen = SimpleNamespace(select_monitor=lambda m: None)
     app.event_log = lambda e: None
     app.voice = None
@@ -195,6 +197,26 @@ def test_a_no_that_began_just_before_the_card(spoke_ago, verdict, approvals, wan
     assert pressed == want
 
 
+@pytest.mark.parametrize("ends", ["nothing", "task"])
+async def test_esc_works_while_a_request_is_still_being_prepared(ends):
+    app = talking_app(running=False)
+    active = []
+    app.watchdog = SimpleNamespace(set_session_active=active.append)
+
+    async def prepare(text, speed, asked):
+        assert active == [True]
+        app.on_esc_once()
+        assert "Esc again" in app.surface.notes[-1]
+        app.on_stop()
+        assert app._interrupts == asked + 1
+        if ends == "task":
+            app.task = SimpleNamespace(done=lambda: False)
+
+    app._submit_idle = prepare
+    await app._submit("open Spotify and play something")
+    assert active == [True, ends == "task"]
+
+
 @pytest.mark.parametrize("quick", [True, False])  # a shortcut without Claude, or a real task
 @pytest.mark.parametrize("counting", [True, False])
 def test_the_first_esc_already_stops_a_step_from_going_ahead(counting, quick):
@@ -225,7 +247,6 @@ async def test_a_no_with_a_correction_does_both():
 def test_taking_over_takes_away_a_card_that_would_go_ahead(how):
     app, _ = voice_app(asked_ago=5.0, awake=True)
     app.task, dropped = SimpleNamespace(done=lambda: False), []
-    app.watchdog = SimpleNamespace(disarm=lambda: None)
     app.qt_reviewer.drop_countdown = lambda: dropped.append(1)
     app.on_takeover("mouse") if how == "mouse" else app.on_utterance("pause", time.monotonic())
     assert app.control.paused and dropped == [1]
@@ -586,7 +607,6 @@ async def test_hold_on_counts_even_when_an_earlier_stop_is_still_showing():
 @pytest.mark.parametrize("state", ["requesting", "acting"])
 async def test_words_said_right_after_hold_on_count(state):
     app = talking_app(running=False)
-    app.watchdog = SimpleNamespace(disarm=lambda: None)
     setattr(app, "_requesting" if state == "requesting" else "_local_running", True)
     said_hold_on = time.monotonic()
     await asyncio.sleep(0.02)

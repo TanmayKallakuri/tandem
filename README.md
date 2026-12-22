@@ -18,7 +18,7 @@ instead. The tray menu shows which one you got.
 - **Move the mouse or press a key** and Claude stops immediately and hands you control.
   When you're ready, hit **Resume**: it looks at the screen again and carries on from
   wherever you left things.
-- **Press Esc twice**, or click **Stop**, to end the task.
+- **Press Esc twice** within three seconds, or click **Stop**, to end the task.
 - **You decide whether it asks first.** You choose during setup, and can switch any time
   under **Approvals** in the tray menu, even while Claude is working:
   - **Ask me first.** Before steps it recognises as hard to undo, Claude pauses and shows you
@@ -130,7 +130,8 @@ of seconds. Pick a speed in the composer or the tray menu:
 
 ## Set up
 
-You need Windows 11, Python 3.13 and an Anthropic API key, which you can make in the
+You need Windows 11, Python 3.13 ([3.13.17](https://www.python.org/downloads/release/python-31317/)
+is the last one with a Windows installer) and an Anthropic API key, which you can make in the
 [Claude Console](https://platform.claude.com/keys/api-keys). Anthropic bills that key for
 what tandem uses.
 

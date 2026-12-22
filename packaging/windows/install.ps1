@@ -174,7 +174,8 @@ function Install-Tandem {
         if ($script:whyNot) { Say $script:whyNot }
         Say ''
         Say 'To get it, do one of these:'
-        Say '  - Download it from https://www.python.org/downloads/ (choose a 3.13 version).'
+        Say '  - Open https://www.python.org/downloads/release/python-31317/ and download'
+        Say '    "Windows installer (64-bit)". Newer 3.13 versions have no installer.'
         Say '  - Or open "Terminal" from the Start menu, paste this line and press Enter:'
         Say '      winget install --id Python.Python.3.13 -e'
         Say ''

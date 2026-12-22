@@ -111,7 +111,7 @@ class Config:
     approvals: Approvals = "ask"
     review_countdown_s: float = 4.0
     takeover_move_px: int = 12
-    double_esc_s: float = 0.7
+    double_esc_s: float = 3.0  # time to read "Press Esc again to stop" and do it
     dry_run: bool = False
     # "auto": the Claude API, billed to the key stored with `tandem set-api-key`. "api": the
     # same, but a key in ANTHROPIC_API_KEY counts too. "cli": the Claude Code you are signed
