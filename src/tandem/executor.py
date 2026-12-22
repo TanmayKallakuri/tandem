@@ -22,11 +22,12 @@ import math
 import os
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from . import actions as act
 from .capture import _SETTLE_CHANGE
 from .capture import difference as _signature_difference
+from .config import Approvals
 from .contracts import (
     Action,
     BatchOutcome,
@@ -87,6 +88,7 @@ def _identity(t: TargetInfo | None) -> tuple[str, ...]:
 class ExecutorSettings:
     move_s: float = 0.12  # Claude's pointer glide (and the real one's, when not instant)
     review_countdown_s: float = 4.0
+    approvals: Approvals = "ask"  # "watch": nothing waits for a yes (see _eased)
     # The drawn pointer does the gliding; the real one jumps once it has arrived. Pair with
     # WinInputDriver(move_s=0) so the driver's own pre-click/pre-scroll moves jump too.
     instant_real_cursor: bool = True
@@ -255,7 +257,7 @@ class Executor:
             glide_from = time.monotonic()
 
         in_front, target, foreground = await self._judged(step, screen_pt)
-        review = self.guardian.review_step(step, target, foreground)
+        review = self._eased(self.guardian.review_step(step, target, foreground))
         rest = (await self._pointer() if review.verdict is not Verdict.ALLOW
                 and not act.uses_keyboard_focus(step) else None)
         if self.control.halt.is_set():  # don't ask about a step that won't run
@@ -416,7 +418,7 @@ class Executor:
                 self.watch.arm()
         if now_front != in_front:
             return "another window came to the front"
-        now = self.guardian.review_step(step, now_target, now_foreground)
+        now = self._eased(self.guardian.review_step(step, now_target, now_foreground))
         if _identity(now_target) != _identity(target) or now.verdict is not review.verdict:
             return "what this step acts on changed"
         return ""
@@ -444,7 +446,7 @@ class Executor:
         to tell Claude."""
         if self.control.halt.is_set():
             return "The user has control right now; nothing was done."
-        gate = await self._gate(review, desc)
+        gate = await self._gate(self._eased(review), desc)
         return None if gate is None else gate.message
 
     async def _context(
@@ -470,6 +472,17 @@ class Executor:
         pt: Point = (screen_pt if screen_pt is not None
                      else await asyncio.to_thread(self.driver.cursor_position))
         return await asyncio.to_thread(self.inspector.target_at, pt), foreground
+
+    def _eased(self, review: Review) -> Review:
+        """For someone who chose to watch instead of approving: ordinary steps run, and big
+        ones are only shown for a few seconds, which leaves time to say or press stop. What
+        is theirs to do, and what is never done, stays as it is."""
+        if self.settings.approvals == "watch":
+            if review.verdict is Verdict.REVIEW:
+                return replace(review, verdict=Verdict.ALLOW)
+            if review.verdict is Verdict.APPROVE:
+                return replace(review, verdict=Verdict.REVIEW)
+        return review
 
     async def _gate(self, review: Review, desc: str) -> BatchOutcome | None:
         if review.verdict is Verdict.ALLOW:

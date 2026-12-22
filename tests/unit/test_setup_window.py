@@ -22,7 +22,7 @@ from PySide6.QtWidgets import QApplication
 from tandem.config import Config
 from tandem.onboarding import Hearing, KeyCheck, Mic, PlanState, PlanStatus
 from tandem.ui import setup_window as sw
-from tandem.ui.setup_window import CLAUDE, DONE, TRY, VOICE, WELCOME
+from tandem.ui.setup_window import APPROVALS, CLAUDE, DONE, TRY, VOICE, WELCOME
 from tandem.voice.meter import LevelMeter, loudness
 
 READY = PlanStatus(PlanState.READY, "Max")
@@ -293,11 +293,14 @@ async def test_what_is_saved(now, stored, key, talk, backend):
     w = await pc.open(CLAUDE, replace(Config(), backend=now))
     (w.use_key if key else w.use_plan).setChecked(True)
     w.go_next()
+    assert w.page == APPROVALS
+    w.go_next()
     (w.talk if talk else w.type_only).setChecked(True)
     await idle(w)
     w.go_next()
     await idle(w)
-    assert pc.applied == [{("", "backend"): backend, ("voice", "enabled"): talk}]
+    assert pc.applied == [{("", "backend"): backend, ("voice", "enabled"): talk,
+                           ("", "approvals"): "ask"}]
     assert pc.done == 1 and w.page == TRY
     assert pc.opened[-1] is None  # voice mode gets the microphone
 
@@ -312,6 +315,18 @@ async def test_a_failed_save_stays_here_and_says_so(apply):
     await idle(w)
     assert w.page == VOICE and shown(w.problem) and pc.done == 0
     assert w.next.isEnabled() and pc.opened[-1] == ""  # listening again
+
+
+@pytest.mark.parametrize("now", ["ask", "watch"])
+async def test_approvals_open_on_what_is_set_and_save_what_is_picked(now):
+    w = await PC().open(APPROVALS, replace(Config(), approvals=now))
+    assert w.go_ahead.isChecked() is (now == "watch") and w.changes()["", "approvals"] == now
+    w.go_ahead.click()
+    assert w.changes()["", "approvals"] == "watch" and not w.ask_first.isChecked()
+
+
+def test_going_ahead_says_how_long_a_big_step_is_shown():
+    assert "for 4 seconds" in sw.watch_line(4.0) and "seconds" not in sw.watch_line(0)
 
 
 # ------------------------------------------------------------------ the first task
@@ -338,7 +353,7 @@ async def test_skipping_and_going_back():
     assert w.page == DONE and not shown(w.back)
     w._show_page(VOICE)
     w.go_back()
-    assert w.page == CLAUDE
+    assert w.page == APPROVALS
 
 
 # ------------------------------------------------------------------ closing
@@ -407,7 +422,8 @@ def test_the_meter_has_one_microphone_open_at_a_time():
 
 
 async def through(w):
-    """Next, then Save and continue."""
+    """From the Claude page: Next twice, then Save and continue."""
+    w.go_next()
     w.go_next()
     await idle(w)
     w.go_next()

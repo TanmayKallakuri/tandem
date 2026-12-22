@@ -14,7 +14,7 @@ import sys
 import time
 from collections.abc import Callable
 from dataclasses import replace
-from typing import Any
+from typing import Any, get_args
 
 from PySide6.QtCore import QTimer
 from PySide6.QtGui import QAction, QActionGroup, QColor, QIcon, QPainter, QPixmap
@@ -27,6 +27,7 @@ from .capture import MssScreen
 from .config import (
     DEFAULT_HOTKEY,
     HOTKEY_FALLBACKS,
+    Approvals,
     Config,
     ConfigError,
     config_dir,
@@ -43,6 +44,7 @@ from .guardian import Guardian
 from .inputs import DryRunDriver, WinInputDriver
 from .inspect import UiaInspector
 from .onboarding import Changes, is_done, save_settings
+from .ui import wording
 from .ui.bridge import QtSurface
 from .ui.composer import Composer
 from .ui.reviewer import QtReviewer
@@ -117,9 +119,11 @@ class App:
         self.surface = self.qt_surface
         self.qt_reviewer = QtReviewer(
             self.qt_surface.pill,
-            hears=lambda: self.voice is not None and self.voice.running)
+            hears=lambda: self.voice is not None and self.voice.running,
+            hearing=self.hearing_words)
         self.reviewer = SpokenReviewer(self.qt_reviewer, self._say)
         self.voice: VoiceSession | None = None
+        self._voice_state = "off"
         self._awake_until = 0.0  # follow-ups without "Hey Claude" until then
         self._listening_token = 0  # bumping it cancels a pending "Listening" fade
         self._submit_lock = asyncio.Lock()  # one new request is handled at a time
@@ -150,6 +154,7 @@ class App:
             control=self.control,
             settings=ExecutorSettings(move_s=cfg.cursor_move_s,
                                       review_countdown_s=cfg.review_countdown_s,
+                                      approvals=cfg.approvals,
                                       instant_real_cursor=cfg.drawn_cursor),
             screen=self.screen,  # wait steps end as soon as the screen settles
         )
@@ -355,6 +360,8 @@ class App:
             if chose_voice:
                 voice = replace(before, enabled=saved.voice.enabled,
                                 mic_name=saved.voice.mic_name)
+            if ("", "approvals") in changes:
+                self._use_approvals(saved.approvals)
             plan = self.cfg.backend == "cli"
             self.cfg = replace(self.cfg, backend=saved.backend, voice=voice)
             switched = key != self._key or (key is None and plan != (saved.backend == "cli"))
@@ -375,6 +382,21 @@ class App:
             if listen and (self.voice is None or not self.voice.running):
                 self.start_voice()
         return ""
+
+    def _use_approvals(self, approvals: Approvals) -> None:
+        self.cfg = replace(self.cfg, approvals=approvals)
+        self.executor.settings = replace(self.executor.settings, approvals=approvals)
+
+    def set_approvals(self, approvals: Approvals) -> None:
+        """From the tray. Holds at once, for a task that is running too, and from now on."""
+        self._use_approvals(approvals)
+        try:
+            save_settings({("", "approvals"): approvals})
+        except (ConfigError, OSError) as exc:
+            log.warning("couldn't save the approvals setting: %s", exc)
+            if self.tray is not None:
+                self.tray.showMessage("tandem", "That holds until you quit: your settings "
+                                      "file couldn't be changed.")
 
     def _retire(self, brain: Brain) -> None:
         async def close() -> None:
@@ -747,7 +769,12 @@ class App:
         else:
             self.start_voice()
 
+    def hearing_words(self) -> bool:
+        """Someone is talking, or what they said is still being turned into text."""
+        return self._voice_state in ("hearing", "transcribing")
+
     def on_voice_state(self, state: str) -> None:
+        self._voice_state = state
         if self.tray is not None:
             self.tray.setToolTip(f"tandem: voice {state}")
         if state == "transcribing" and self._awake and not self.running:
@@ -896,6 +923,15 @@ class App:
             a.triggered.connect(lambda _=False, s=s: self._set_speed(s))
             group.addAction(a)
             speed_menu.addAction(a)
+        approvals_menu = menu.addMenu("Approvals")
+        ways = QActionGroup(approvals_menu)
+        way: dict[Approvals, QAction] = {}
+        for approvals in get_args(Approvals):
+            a = QAction(wording.APPROVALS[approvals], approvals_menu, checkable=True)
+            a.triggered.connect(lambda _=False, v=approvals: self.set_approvals(v))
+            ways.addAction(a)
+            approvals_menu.addAction(a)
+            way[approvals] = a
         voice = QAction(f"Voice conversation\t{self.cfg.voice.hotkey}", menu, checkable=True)
         voice.triggered.connect(lambda _=False: self.toggle_voice())
         menu.addAction(voice)
@@ -906,6 +942,7 @@ class App:
         def refresh() -> None:  # setup, the voice hotkey and spoken "mute" change these too
             backend.setText(f"Brain: {self.backend_note}")
             voice.setChecked(self.voice is not None and self.voice.running)
+            way[self.cfg.approvals].setChecked(True)
         refresh()
         menu.aboutToShow.connect(refresh)
         dry = QAction("Dry run (show, don't touch)", menu, checkable=True)

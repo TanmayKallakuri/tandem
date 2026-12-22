@@ -13,6 +13,7 @@ from .voice.config import VoiceConfig
 Speed = Literal["fastest", "default", "careful"]
 Backend = Literal["auto", "cli", "api"]
 CursorSpeed = Literal["deliberate", "balanced", "fast"]
+Approvals = Literal["ask", "watch"]
 
 # Model speed tiers: (model id, effort). Haiku for raw speed, Sonnet as the everyday
 # driver, Opus when the task needs judgement more than pace.
@@ -104,6 +105,10 @@ class Config:
     jpeg_quality: int = 70
     settle_quiet_s: float = 0.25
     settle_timeout_s: float = 1.5
+    # "ask": Claude shows a step like sending or deleting for a few seconds first, and waits
+    # for a yes before one like paying. "watch": the first kind just runs, and the second is
+    # shown for a few seconds. Passwords and blocked apps are the same either way.
+    approvals: Approvals = "ask"
     review_countdown_s: float = 4.0
     takeover_move_px: int = 12
     double_esc_s: float = 0.7
@@ -187,6 +192,7 @@ def from_dict(data: dict[str, Any]) -> Config:
         ))
     _check("speed", cfg.speed, MODELS)
     _check("cursor_speed", cfg.cursor_speed, CURSOR_MOVE_S)
+    _check("approvals", cfg.approvals, {"ask": 1, "watch": 1})
     _check("backend", cfg.backend, {"auto": 1, "cli": 1, "api": 1})
     if not 320 <= cfg.max_image_edge <= 2576:
         raise ConfigError("max_image_edge must be between 320 and 2576")

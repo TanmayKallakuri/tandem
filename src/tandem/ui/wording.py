@@ -152,6 +152,10 @@ def one_line(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
+# The two ways to work, in the setup window and the tray menu.
+APPROVALS = {"ask": "Ask me first", "watch": "Go ahead, I\u2019m watching"}
+
+
 def review_card(review: Review, step: str, *, hears: bool = False) -> ReviewCard:
     reason = one_line(review.reason)
     step_line = one_line(step)

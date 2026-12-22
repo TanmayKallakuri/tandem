@@ -281,7 +281,9 @@ def test_edit_refuses_what_it_cannot_do_safely(text):
 
 
 def test_save_writes_a_file_tandem_loads(appdata):
-    ob.save_settings({("", "backend"): "cli", ("voice", "enabled"): True})
+    ob.save_settings({("", "backend"): "cli", ("voice", "enabled"): True,
+                      ("", "approvals"): "watch"})
+    assert load().approvals == "watch"
     cfg = load()
     assert cfg.backend == "cli" and cfg.voice.enabled
     assert [p.name for p in config_dir().iterdir()] == ["config.toml"]  # no temp file left

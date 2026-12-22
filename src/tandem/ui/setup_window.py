@@ -43,7 +43,7 @@ from PySide6.QtWidgets import (
 from tandem import onboarding
 from tandem.config import Config
 from tandem.onboarding import Changes, Hearing, KeyCheck, Mic, PlanState, PlanStatus
-from tandem.ui import native, theme
+from tandem.ui import native, theme, wording
 from tandem.ui.setup_parts import Button, Choice, Glyph, Picker, Road, TaskRow, VoiceLine
 from tandem.voice.meter import LevelMeter
 from tandem.win import credentials
@@ -52,8 +52,8 @@ log = logging.getLogger(__name__)
 
 WIDTH, HEIGHT, MARGIN = 640, 656, 48
 COL = WIDTH - 2 * MARGIN
-STOPS = ("Welcome", "Claude", "Voice", "Try it", "Done")
-WELCOME, CLAUDE, VOICE, TRY, DONE = range(5)
+STOPS = ("Welcome", "Claude", "Approvals", "Voice", "Try it", "Done")
+WELCOME, CLAUDE, APPROVALS, VOICE, TRY, DONE = range(6)
 LOOK_AT_IT_S = 3.0  # let them see the result of the first task before we're back
 CLAUDE_CODE_URL = "https://claude.com/claude-code"
 CONSOLE_URL = "https://platform.claude.com/keys/api-keys"
@@ -144,6 +144,15 @@ def hearing_line(kind: Hearing | None, model_ready: bool) -> str:
     return text if model_ready else f"{text} The first start downloads {size}."
 
 
+def watch_line(countdown_s: float) -> str:
+    if countdown_s <= 0:
+        return ("Claude keeps going without asking, even when it pays, deletes for good or runs "
+                "a command.")
+    return ("Claude keeps going without asking. Before it pays, deletes for good or runs a "
+            f"command, you see the step for {countdown_s:g} seconds; if you do nothing, it goes "
+            "ahead.")
+
+
 def wake_line(needs_wake_word: bool) -> str:
     if not needs_wake_word:
         return ("You've turned the wake word off, so tandem treats anything it hears as a "
@@ -230,7 +239,8 @@ class SetupWindow(QWidget):
         root.addLayout(road_row)
         root.addSpacing(16)
         self.pages = QStackedWidget()
-        for build in (self._welcome, self._claude, self._voice, self._try, self._done):
+        for build in (self._welcome, self._claude, self._approvals, self._voice, self._try,
+                      self._done):
             self.pages.addWidget(build())
         root.addWidget(self.pages, 1)
 
@@ -271,9 +281,9 @@ class SetupWindow(QWidget):
             ("move", "Move the mouse or press a key",
              "Claude stops at once and hands you control. Press Resume to carry on."),
             ("esc", "Press Esc twice", "That ends the task."),
-            ("check", "Claude checks with you first",
-             "Before it sends, submits or deletes something, you see the step and can stop it. "
-             "Paying, buying and deleting for good wait for your yes."),
+            ("check", "You decide when it asks",
+             "Approve the big steps yourself, or let Claude go ahead while you watch. You "
+             "choose in a moment."),
             ("secret", "Passwords stay yours",
              "At password, PIN and card fields Claude hands over, then continues once you've "
              "typed them."),
@@ -394,6 +404,34 @@ class SetupWindow(QWidget):
         col.addStretch(1)
         return page
 
+    def _approvals(self) -> QWidget:
+        page, col = _column()
+        col.addWidget(Text("Should Claude ask before big steps?", 27, bold=True, display=True))
+        col.addSpacing(20)
+        self.ask_first = Choice(
+            wording.APPROVALS["ask"],
+            "Before Claude sends, submits or deletes something, you see the step for a moment "
+            "and can stop it. Paying, buying, deleting for good and running commands wait "
+            "until you approve.", COL)
+        self.go_ahead = Choice(wording.APPROVALS["watch"],
+                               watch_line(self._saved.review_countdown_s), COL)
+        self._approval_ways = QButtonGroup(self)
+        for choice in (self.ask_first, self.go_ahead):
+            self._approval_ways.addButton(choice)
+        (self.go_ahead if self._saved.approvals == "watch" else self.ask_first).setChecked(True)
+        col.addWidget(self.ask_first)
+        col.addSpacing(12)
+        col.addWidget(self.go_ahead)
+        col.addSpacing(22)
+        col.addWidget(Text("Either way, you can stop Claude at any moment: move the mouse, press "
+                           "Esc twice or, with voice on, say \u201cstop\u201d.", 15))
+        col.addSpacing(10)
+        col.addWidget(Text("What it has already sent, bought or deleted may not come back, so "
+                           "stay at the screen if you let it go ahead. Passwords, PINs and card "
+                           "numbers are always yours to type.", 13, role="text_2"))
+        col.addStretch(1)
+        return page
+
     def _voice(self) -> QWidget:
         page, col = _column()
         col.addWidget(Text("Do you want to talk to it?", 27, bold=True, display=True))
@@ -465,7 +503,8 @@ class SetupWindow(QWidget):
         col.addWidget(self.done_text)
         col.addSpacing(18)
         col.addWidget(Text("tandem waits in the tray, next to the clock. Right-click its icon to "
-                           "change the speed, turn voice on or off, or open this setup again.",
+                           "change the speed, when Claude asks you, or voice, or to open this "
+                           "setup again.",
                            15, role="text_2"))
         col.addStretch(1)
         return page
@@ -738,7 +777,8 @@ class SetupWindow(QWidget):
 
     def changes(self) -> Changes:
         talk = self.talk.isChecked()
-        out: Changes = {**self._brain_change(), ("voice", "enabled"): talk}
+        out: Changes = {**self._brain_change(), ("voice", "enabled"): talk,
+                        ("", "approvals"): "watch" if self.go_ahead.isChecked() else "ask"}
         if talk and self._mic_picked:
             out["voice", "mic_name"] = str(self.mic.currentData() or "")
         return out

@@ -4,7 +4,8 @@
 whichever comes first:
 
 * a button on the card (primary -> PROCEED, secondary -> CANCEL),
-* the countdown running out (Verdict.REVIEW only -> PROCEED),
+* the countdown running out (Verdict.REVIEW only -> PROCEED), though not over words that
+  are still being heard: they may be "stop",
 * ``cancel_pending()`` from any thread (the app calls it on a double-tap of Esc -> CANCEL),
 * a newer ``ask()`` superseding it (-> CANCEL).
 
@@ -36,6 +37,9 @@ Choice = Literal["primary", "secondary"]
 
 # After the pointer leaves a held card, leave at least this long before proceeding.
 MIN_AFTER_HOLD_S = 1.5
+# A countdown that runs out while someone is talking waits this long for the words: turning
+# "stop" into text takes a moment. No longer, or a noisy room would hold it for good.
+HEAR_OUT_S = 5.0
 
 
 @dataclass
@@ -110,14 +114,17 @@ class _Pending:
     countdown: Countdown | None
     token: int = 0
     timer: asyncio.TimerHandle | None = field(default=None, repr=False)
+    ran_out_at: float | None = None
 
 
 class QtReviewer:
     def __init__(self, host: ReviewHost, *, clock: Callable[[], float] = time.monotonic,
                  tick_s: float = 0.05, auto_tick: bool = True,
-                 hears: Callable[[], bool] = lambda: False) -> None:
+                 hears: Callable[[], bool] = lambda: False,
+                 hearing: Callable[[], bool] = lambda: False) -> None:
         self._host = host
         self._hears = hears  # voice is on, so the card can say how to approve by voice
+        self.hearing = hearing  # someone is talking, or their words are being worked out
         self._clock = clock
         self._tick_s = tick_s
         self._auto_tick = auto_tick
@@ -190,7 +197,12 @@ class QtReviewer:
             pending = self._pending
         if pending is None or pending.countdown is None or pending.future.done():
             return None
-        if pending.countdown.expired(self._clock()):
+        now = self._clock()
+        if pending.countdown.expired(now):
+            if pending.ran_out_at is None:
+                pending.ran_out_at = now
+            if self.hearing() and now - pending.ran_out_at < HEAR_OUT_S:
+                return None
             decision = auto_decision(pending.verdict)
             if decision is not None:
                 self._resolve(pending, decision)

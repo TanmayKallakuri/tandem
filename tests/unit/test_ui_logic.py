@@ -29,7 +29,7 @@ from tandem.ui.dpi import (
 )
 from tandem.ui.native import NativeMonitor
 from tandem.ui.paint import capsule_outline
-from tandem.ui.reviewer import Countdown, QtReviewer, auto_decision, decision_for
+from tandem.ui.reviewer import HEAR_OUT_S, Countdown, QtReviewer, auto_decision, decision_for
 
 # ----------------------------------------------------------------------------- dpi
 
@@ -229,6 +229,36 @@ async def test_held_review_waits_while_you_read() -> None:
     clock.t += 0.2
     assert r.tick() is ReviewDecision.PROCEED
     assert await task is ReviewDecision.PROCEED
+
+
+async def test_a_countdown_does_not_run_out_over_words_still_being_heard() -> None:
+    """Turning "stop" into text takes a moment. The step must not run meanwhile."""
+    r, _host, clock = make()
+    hearing = [True]
+    r.hearing = lambda: hearing[0]
+    task = asyncio.create_task(r.ask(Review(Verdict.REVIEW), "click Pay", countdown_s=4.0))
+    await settle()
+    clock.t += 4.1
+    assert r.tick() is None and not task.done()
+    clock.t += 2.0
+    assert r.tick() is None
+    hearing[0] = False  # it wasn't a "stop"
+    assert r.tick() is ReviewDecision.PROCEED
+    assert await task is ReviewDecision.PROCEED
+
+
+async def test_a_noisy_room_does_not_hold_a_countdown_for_good() -> None:
+    r, _host, clock = make()
+    r.hearing = lambda: True
+    task = asyncio.create_task(r.ask(Review(Verdict.REVIEW), "click Pay", countdown_s=4.0))
+    await settle()
+    clock.t += 4.1
+    assert r.tick() is None
+    clock.t += HEAR_OUT_S - 0.1
+    assert r.tick() is None
+    clock.t += 0.2
+    assert r.tick() is ReviewDecision.PROCEED
+    await task
 
 
 @pytest.mark.parametrize("verdict", [Verdict.APPROVE, Verdict.HANDOFF])

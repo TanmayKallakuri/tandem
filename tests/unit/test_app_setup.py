@@ -11,6 +11,7 @@ import pytest
 from tandem import app as app_mod
 from tandem.brain import TaskResult
 from tandem.config import Config, ConfigError
+from tandem.executor import ExecutorSettings
 from tandem.voice.config import VoiceConfig
 
 from .test_app_review import make_app
@@ -109,6 +110,24 @@ async def test_choosing_the_plan_ignores_the_stored_key(rig):
     rig.saved = Config(backend="cli")
     await apply(rig)
     assert rig.app.brain.key is None and rig.app.cfg.backend == "cli"
+
+
+async def test_the_answer_about_approvals_holds_from_the_next_step_on(rig):
+    rig.app.executor = SimpleNamespace(settings=ExecutorSettings(move_s=0.3))
+    rig.saved = Config(approvals="watch")
+    await apply(rig, {("", "approvals"): "watch"})
+    assert rig.app.cfg.approvals == "watch"
+    assert rig.app.executor.settings == ExecutorSettings(move_s=0.3, approvals="watch")
+
+
+@pytest.mark.parametrize("fails", [None, ConfigError("broken"), PermissionError()])
+def test_approvals_from_the_tray_hold_even_if_they_cannot_be_saved(rig, fails):
+    rig.app.executor, rig.app.tray = SimpleNamespace(settings=ExecutorSettings()), Tray()
+    rig.fails = fails
+    rig.app.set_approvals("watch")
+    assert rig.app.cfg.approvals == rig.app.executor.settings.approvals == "watch"
+    assert rig.changes == ([] if fails else [{("", "approvals"): "watch"}])
+    assert len(rig.app.tray.said) == (1 if fails else 0)
 
 
 async def test_what_is_only_for_this_run_is_kept(rig):

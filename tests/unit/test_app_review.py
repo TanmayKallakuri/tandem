@@ -139,6 +139,15 @@ def test_spoken_approvals(text, asked_ago, spoke_ago, awake, want):
     assert pressed == want
 
 
+def test_the_app_knows_when_someone_is_talking():
+    app = make_app()
+    app.tray = None
+    for state, talking in (("hearing", True), ("transcribing", True), ("listening", False),
+                           ("speaking", False), ("off", False)):
+        app.on_voice_state(state)
+        assert app.hearing_words() is talking
+
+
 @pytest.mark.parametrize(("text", "awake", "want"), [
     ("yes", False, []), ("yes", True, []), ("go ahead", True, []),
     ("Hey Claude, yes", False, ["primary"]), ("no", False, ["secondary"]),

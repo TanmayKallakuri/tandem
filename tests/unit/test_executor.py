@@ -1171,3 +1171,55 @@ async def test_a_stop_during_the_second_look_is_obeyed():
     out = await rig.run([click()])
     assert out.status == "interrupted" and rig.driver.calls == []
     assert not rig.watch.armed
+
+
+# ------------------------------------------------------------------ "go ahead, I'm watching"
+
+
+def watching(*reviews, **settings):
+    rig = Rig(*reviews)
+    rig.ex.settings = rig.settings = ExecutorSettings(move_s=0, approvals="watch", **settings)
+    return rig
+
+
+async def test_watching_ordinary_steps_run_without_a_card():
+    rig = watching(Review(Verdict.REVIEW, "sends it"))
+    out = await rig.run([click()])
+    assert out.status == "completed" and rig.reviewer.calls == []
+    assert rig.driver.names() == ["click"] and SessionState.REVIEWING not in rig.surface.states()
+
+
+async def test_watching_big_steps_show_a_countdown_instead_of_waiting():
+    rig = watching(Review(Verdict.APPROVE, "pays"), review_countdown_s=7.5)
+    out = await rig.run([click()])
+    review, _, countdown = rig.reviewer.calls[0]
+    assert (review.verdict, review.reason, countdown) == (Verdict.REVIEW, "pays", 7.5)
+    assert out.status == "completed" and rig.driver.names() == ["click"]
+
+
+async def test_watching_a_stopped_countdown_stops_the_step():
+    rig = watching(Review(Verdict.APPROVE, "pays"))
+    rig.reviewer.decision = ReviewDecision.CANCEL
+    assert (await rig.run([click()])).status == "cancelled" and rig.driver.calls == []
+
+
+@pytest.mark.parametrize(("verdict", "status"), [
+    (Verdict.HANDOFF, "handoff"), (Verdict.BLOCK, "blocked"),
+])
+async def test_watching_changes_nothing_about_passwords_and_blocked_apps(verdict, status):
+    rig = watching(Review(verdict, "yours"))
+    assert (await rig.run([click()])).status == status and rig.driver.calls == []
+
+
+async def test_watching_what_changed_under_the_countdown_is_still_not_clicked():
+    rig = watching(Review(Verdict.APPROVE, "pays"))
+    rig.inspector.default_target = TargetInfo(name="Pay", process_name="chrome.exe")
+    rig.reviewer.on_ask = lambda: setattr(
+        rig.inspector, "default_target", TargetInfo(name="Pay 900", process_name="chrome.exe"))
+    assert (await rig.run([click()])).status == "stale" and rig.driver.calls == []
+
+
+async def test_watching_a_note_to_remember_is_shown_before_it_is_saved():
+    rig = watching()
+    assert await rig.ex.confirm(Review(Verdict.APPROVE, "Remember it"), "Save") is None
+    assert rig.reviewer.calls[0][0].verdict is Verdict.REVIEW

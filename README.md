@@ -19,11 +19,19 @@ instead. The tray menu shows which one you got.
   When you're ready, hit **Resume**: it looks at the screen again and carries on from
   wherever you left things.
 - **Press Esc twice**, or click **Stop**, to end the task.
-- **Before steps it recognises as hard to undo**, Claude pauses and shows you what's about
-  to happen: sending a message, submitting a form, deleting something. Those run after a few
-  seconds unless you stop them. Paying, buying, permanently deleting, running or pasting
-  terminal commands and using the Run dialog wait until you approve. The card always says
-  what is really there, such as the button's own name, and then what Claude says about it.
+- **You decide whether it asks first.** You choose during setup, and can switch any time
+  under **Approvals** in the tray menu, even while Claude is working:
+  - **Ask me first.** Before steps it recognises as hard to undo, Claude pauses and shows you
+    what's about to happen: sending a message, submitting a form, deleting something. Those
+    run after a few seconds unless you stop them. Paying, buying, permanently deleting,
+    running or pasting terminal commands and using the Run dialog wait until you approve.
+  - **Go ahead, I'm watching.** Nothing waits for a click. Ordinary steps, sending included,
+    just happen. Before the ones that would have needed your approval you see a card for a
+    few seconds, and then they happen too unless you stop them. If you say "stop" while the
+    card counts down, it holds until your words are understood.
+
+  The card always says what is really there, such as the button's own name, and then what
+  Claude says about it.
 - **Passwords, PINs and card numbers are yours.** Claude gets you to the field and hands
   over, then continues once you've typed it.
 - **Known password managers, Windows Security and sign-in prompts are off limits.** Claude
@@ -41,7 +49,8 @@ These checks catch mistakes and web pages that try to steer Claude. They don't c
 everything. Claude can misread a screen, a button without a name can look harmless, button
 words in some languages aren't recognised, and neither is every app, terminal or password
 manager. Pressing Enter in a web form can submit it without a pause. Stay at the screen
-while it works, and don't let it loose on accounts you can't afford a mistake in.
+while it works, above all if you told it to go ahead without asking, and don't let it loose
+on accounts you can't afford a mistake in.
 
 ## While it works
 
@@ -135,6 +144,7 @@ The first start opens a short setup window. You choose there:
 - **Your API key.** Paste it there. tandem checks it with a free request and saves it in
   Windows Credential Manager, never in a file. `tandem set-api-key` does the same from a
   terminal, and `tandem set-api-key --remove` deletes it.
+- **Whether it asks before big steps**, or goes ahead while you watch.
 - **Whether to talk to it.** Pick your microphone, watch it react to your voice, and see
   whether your processor or your graphics card will do the listening.
 - **A first small task**, so you can see how it moves and how to take over.
@@ -157,7 +167,8 @@ Optional, in `%APPDATA%\tandem\config.toml`. Every line can be left out:
 speed = "default"            # fastest | default | careful
 cursor_speed = "balanced"    # deliberate | balanced | fast
 hotkey = "ctrl+alt+space"
-review_countdown_s = 4       # how long Claude waits before a reviewable step
+approvals = "ask"            # "watch" goes ahead without waiting for your approval
+review_countdown_s = 4       # how long a step is shown before it runs; 0 doesn't show it
 backend = "auto"             # "api" also accepts a key in ANTHROPIC_API_KEY
 drawn_cursor = true          # hide your pointer and draw Claude's while it works
 fast_lane = true             # let simple commands skip Claude
