@@ -335,6 +335,20 @@ async def test_logging_out_does_not_take_the_owner_off_their_plan():
     assert w.unsaved() == {("", "backend"): "cli"}
 
 
+async def test_the_check_of_an_old_login_says_nothing_about_a_new_one():
+    pc = PC(logged_in=True)
+    w = await pc.open(CLAUDE)
+
+    async def slow_check():
+        await w._log_out()  # meanwhile they log out, and in again
+        w._logged_in = True
+        return KeyCheck.REJECTED
+
+    w._do = replace(w._do, check_login=slow_check)
+    await w._try_saved_login()
+    assert w._logged_in and "ran out" not in w.login_note.text()
+
+
 async def test_a_login_that_ran_out_can_be_renewed_here():
     pc = PC(logged_in=True, login_works=KeyCheck.REJECTED)
     w = await pc.open(CLAUDE)
@@ -370,13 +384,15 @@ async def test_a_login_that_ends_as_the_window_closes_reaches_the_app():
     assert w.unsaved() == {("", "backend"): "auto"} and pc.done == 1
 
 
-async def test_a_key_saved_later_replaces_the_login():
-    pc = PC(logged_in=True)
+@pytest.mark.parametrize("told", [True, False])
+async def test_a_key_saved_later_replaces_the_login(told):
+    pc = PC(logged_in=True, logs_out=LogoutResult.DONE if told else LogoutResult.ONLY_HERE)
     w = await pc.open(CLAUDE)
     w.use_key.setChecked(True)
     w.key.setText(KEY)
     w.save_key()
     await idle(w)
+    assert shown(w.problem) is not told  # the login's own note is hidden behind the key
     assert pc.saved_keys == [KEY] and not pc.logged_in and w.unsaved() == {("", "backend"): "auto"}
 
 
