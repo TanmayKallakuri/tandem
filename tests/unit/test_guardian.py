@@ -1109,3 +1109,72 @@ def test_long_text_does_not_freeze_the_window(text):
     started = time.perf_counter()
     is_command_line(text)
     assert time.perf_counter() - started < 0.5
+
+@pytest.mark.parametrize("note", [
+    "Sends the email to Dana. You can't undo sending it",
+    "Sends the email; there is no way to cancel sending",
+    "Send feedback email to Sam",
+    "Emails the report to the client",
+    "Email Sam the report",
+    "Replies to Dana's email",
+    "Forwards the contract to Dana",
+    "This email goes out to the whole team",
+])
+def test_claudes_note_about_an_email_waits_however_it_is_put(note):
+    icon = TargetInfo(control_type="ButtonControl", process_name="chrome.exe")
+    r = G.review_step(click(review=note), icon, GMAIL)
+    assert r.verdict is V.APPROVE and r.mail
+
+
+@pytest.mark.parametrize("note", [
+    "Closes the draft without sending", "Sends the document to the printer",
+    "Moves the emails to the archive", "Deletes 3 emails from Sam",
+])
+def test_a_note_about_something_else_keeps_its_countdown(note):
+    assert G.review_step(click(review=note), btn("OK", proc="chrome.exe"), GMAIL).verdict \
+        is V.REVIEW
+
+
+@pytest.mark.parametrize("where", [
+    fg("superhuman.exe", "Superhuman"), fg("chrome.exe", "Imbox - HEY"),
+    fg("chrome.exe", "Inbox | Front"), fg("msedge.exe", "Yahoo Mail - Work - Microsoft Edge"),
+    fg("firefox.exe", "Compose \u2013 Fastmail \u2014 Mozilla Firefox"),
+])
+def test_the_send_shortcut_waits_in_other_mail_apps(where):
+    assert verdict(Action("key", text="ctrl+Return"), None, where) is V.APPROVE
+
+
+@pytest.mark.parametrize("title", [
+    "Email templates - Google Docs", "Email marketing ideas - Notion", "Mailchimp pricing",
+])
+def test_a_page_about_email_is_not_a_mailbox(title):
+    assert not G.is_mail(fg("chrome.exe", title))
+
+
+@pytest.mark.parametrize("title, waits", [
+    ("Re: Slack rollout - Front - Google Chrome", True),
+    ("Discord moderation - Zendesk", True),
+    ("email-team (Channel) - Acme - Slack - Google Chrome", False),
+    ("* general (Channel) - Acme - Slack", False),
+    ("(3) Discord | #general | Our server", False),
+    ("\u2022 Discord | @sam", False),
+    ("Chat | Sam | Microsoft Teams", False),
+    ("(2) WhatsApp - Google Chrome", False),
+    ("Telegram Web", False),
+    ("Sam (@sam) / X", False),
+])
+def test_a_chat_is_told_by_its_name_in_the_title_not_by_a_mention(title, waits):
+    where = fg("chrome.exe", title)
+    r = G.review_step(click(), btn("Send", proc="chrome.exe"), where)
+    assert (r.verdict is V.APPROVE) is waits
+
+
+def test_apps_go_by_the_name_people_know():
+    assert G.review_step(click(), btn("Send", proc="olk.exe"), OUTLOOK).reason \
+        == 'Clicking "Send" in Outlook'
+
+
+def test_titles_can_be_left_empty_in_the_settings():
+    bare = Guardian(GuardianConfig(mail_titles=(), messaging_titles=("",)), own_pid=OWN)
+    assert not bare.is_mail(GMAIL) and not bare.is_messaging(GMAIL)
+    assert bare.review_step(click(), btn("Send", proc="chrome.exe"), GMAIL).verdict is V.APPROVE

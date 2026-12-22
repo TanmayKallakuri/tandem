@@ -58,13 +58,18 @@ class GuardianConfig:
         "gmail", "outlook", "slack", "discord", "whatsapp", "messenger", "microsoft teams",
         "telegram", " / x", "twitter", "bluesky", "mastodon",
     )
-    # Email: here Ctrl+Enter and Alt+S send, and sending waits for a go-ahead. "mail" is in most
-    # webmail titles ("Inbox - Gmail", "Proton Mail"); the titles only count in a browser.
+    # Email: here Ctrl+Enter and Alt+S send, and sending waits for a go-ahead. The titles are
+    # whole words ("Inbox | Proton Mail", not "Email templates") and only count in a browser.
     mail_processes: tuple[str, ...] = (
         "outlook.exe", "olk.exe", "hxoutlook.exe", "thunderbird.exe", "betterbird.exe",
         "mailclient.exe", "mailspring.exe", "mailbird.exe", "postbox.exe", "proton mail.exe",
+        "superhuman.exe", "hey.exe", "missive.exe", "front.exe", "shortwave.exe",
+        "spark desktop.exe", "notion mail.exe", "tutanota desktop.exe", "thebat64.exe",
     )
-    mail_titles: tuple[str, ...] = ("mail", "outlook", "superhuman", "roundcube")
+    mail_titles: tuple[str, ...] = (
+        "mail", "gmail", "hotmail", "protonmail", "fastmail", "webmail", "outlook", "inbox",
+        "imbox", "superhuman", "roundcube", "missive", "shortwave",
+    )
     # Clicking a control whose name matches one of these pauses with a countdown. One that
     # sends waits instead, except in a chat app.
     review_words: tuple[str, ...] = (

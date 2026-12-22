@@ -173,7 +173,8 @@ internal static class Launcher
         public StartingCard(Thread starting)
         {
             this.starting = starting;
-            using (Graphics g = CreateGraphics())
+            // Not this form's own: that would create its window before it has a size and place.
+            using (Graphics g = Graphics.FromHwnd(IntPtr.Zero))
                 dpi = g.DpiX / 96f;
             Text = "Starting tandem";
             FormBorderStyle = FormBorderStyle.None;

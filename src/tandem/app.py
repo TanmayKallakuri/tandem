@@ -66,7 +66,7 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-PRELOAD_AFTER_S = 0.5  # what opens at the start is drawn first
+PRELOAD_AFTER_S = 0.5  # the setup window is drawn first; a saved login loads it at once
 SPEEDS_AFTER_S = 2.5  # from the end of a task to the card about speeds: read the result first
 SPEEDS_SEEN_S = 8.0  # how long that card is up before it counts as seen
 

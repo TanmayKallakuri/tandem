@@ -165,7 +165,8 @@ async def check_login(client_factory: Callable[..., Any] | None = None) -> KeyCh
     login = saved_login()
     if login is None:
         return KeyCheck.REJECTED
-    await sdk.load()
+    if not await _loaded():
+        return KeyCheck.FAILED
     import anthropic
 
     try:
@@ -176,9 +177,19 @@ async def check_login(client_factory: Callable[..., Any] | None = None) -> KeyCh
     return await _try_client(options, client_factory)
 
 
+async def _loaded() -> bool:
+    try:
+        await sdk.load()
+    except sdk.LoadError as exc:
+        log.error("Anthropic's library couldn't be loaded: %s", exc)
+        return False
+    return True
+
+
 async def _try_client(options: dict[str, Any],
                       client_factory: Callable[..., Any] | None) -> KeyCheck:
-    await sdk.load()
+    if not await _loaded():
+        return KeyCheck.FAILED
     import anthropic
 
     client = (client_factory or anthropic.AsyncAnthropic)(

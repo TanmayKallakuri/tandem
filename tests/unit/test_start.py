@@ -9,7 +9,8 @@ import threading
 
 import pytest
 
-from tandem import sdk
+from tandem import onboarding, sdk
+from tandem.api_brain import friendly_error
 
 SLOW = ("anthropic", "pydantic", "httpx", "httpx2", "numpy", "faster_whisper", "ctranslate2",
         "onnxruntime", "sounddevice", "dxcam")
@@ -59,9 +60,13 @@ async def test_a_library_that_cannot_be_loaded_is_reported_to_whoever_needs_it(
 
     monkeypatch.setattr(sdk.importlib, "import_module", broken)
     sdk.preload()  # only logs it
-    with pytest.raises(ImportError):
+    with pytest.raises(sdk.LoadError, match="a file is missing") as raised:
         await sdk.load()
     assert not sdk._loaded.is_set()
+    # ...and nobody tries to load it again just to say so
+    monkeypatch.setitem(sys.modules, "anthropic", None)
+    assert "open its installer again" in friendly_error(raised.value)
+    assert await onboarding.check_key("sk-ant-example") is onboarding.KeyCheck.FAILED
 
 
 def test_the_voice_session_can_still_be_imported_from_the_package():

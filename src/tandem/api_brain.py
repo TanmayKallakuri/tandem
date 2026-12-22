@@ -686,7 +686,7 @@ class ApiBrain(Brain):
     async def connect(self) -> Any:  # type: ignore[override]
         """The API client; also (re)builds the frozen system prompt when it went stale (new
         day or edited preferences), which starts a fresh conversation."""
-        await sdk.load()  # first: explaining what went wrong below needs it too
+        await sdk.load()  # first: friendly_error() needs it for whatever goes wrong below
         import anthropic
 
         async with self._connect_lock:
@@ -1386,6 +1386,10 @@ def _final_reply(turn: Turn) -> tuple[str, bool]:
 
 def friendly_error(exc: BaseException) -> str:
     """A sentence the user can act on, never a stack trace."""
+    if isinstance(exc, sdk.LoadError):
+        log.error("%s", exc)
+        return ("Part of tandem couldn't be loaded. Quit tandem and start it again. If that "
+                "doesn't help, open its installer again to repair it.")
     import anthropic
 
     if isinstance(exc, anthropic.APIConnectionError):  # first: renewing a login raises both

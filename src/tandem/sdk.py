@@ -18,6 +18,10 @@ log = logging.getLogger(__name__)
 _loaded = threading.Event()
 
 
+class LoadError(RuntimeError):
+    """The library is there but can't be loaded: a file is missing, or something blocks one."""
+
+
 def _load() -> None:
     importlib.import_module("anthropic")  # waits if another thread is at it already
     _loaded.set()
@@ -37,6 +41,9 @@ def preload() -> None:
 
 
 async def load() -> None:
-    """Return once ``import anthropic`` no longer holds anything up."""
+    """Return once ``import anthropic`` no longer holds anything up, or raise LoadError."""
     if not _loaded.is_set():
-        await asyncio.to_thread(_load)
+        try:
+            await asyncio.to_thread(_load)
+        except Exception as exc:
+            raise LoadError(f"{type(exc).__name__}: {exc}") from exc

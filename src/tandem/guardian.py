@@ -12,6 +12,7 @@ from __future__ import annotations
 import dataclasses
 import re
 import unicodedata
+from collections.abc import Iterable
 
 from .config import GuardianConfig
 from .contracts import CLICK_NAMES, Action, Review, TargetInfo, Verdict
@@ -50,6 +51,18 @@ _SENDS = re.compile(
 _SENDS_NOTHING = re.compile(
     r"\b(?:(?:don ?t|do not|undo|cancel|stop) send(?:ing)?|send (?:to (?:back|bottom|background)"
     r"|backwards?|options|receive|feedback)|(?:more )?send options)\b|^send to$")
+# Claude's own words for a step are a sentence. "You can't undo sending it" is about sending all
+# the same, so these are only taken out of it.
+_NOT_SENT = re.compile(
+    r"\b(?:don ?t|do not|undo|cancel|stop|without|before|instead of) send(?:ing)?\b"
+    r"|\bsend(?:s|ing)? (?:\w+ ){0,4}to (?:the |your )?"
+    r"(?:printer|trash|bin|recycle bin|back|bottom|background)\b")
+# How else it puts sending an email.
+_EMAILS = re.compile(
+    r"^e ?mails? (?!(?:are|is|will|from|that|you)\b)|\be ?mailing\b"
+    r"|\be ?mails (?:the|this|it|them|him|her|your|an?|everyone)\b")
+_MAILS_ON = re.compile(  # said in a mail app
+    r"^(?:reply|forward) |\b(?:repl(?:ies|ying) (?:to|all)|forward(?:s|ing)|go(?:es)? out)\b")
 
 _TEXT_MODIFIERS = frozenset({"shift"})
 # Keys with a name that still write a character.
@@ -200,12 +213,21 @@ def normalize_name(name: str) -> str:
     return head or _squash(low)
 
 
+# Where the program's name isn't what people call it.
+_APP_NAMES = {
+    "olk.exe": "Outlook", "hxoutlook.exe": "Mail", "msedge.exe": "Edge", "winword.exe": "Word",
+    "powerpnt.exe": "PowerPoint", "ms-teams.exe": "Teams", "whatsapp.root.exe": "WhatsApp",
+    "whatsapp.exe": "WhatsApp", "mailclient.exe": "eM Client", "mspaint.exe": "Paint",
+}
+
+
 def _app_name(*targets: TargetInfo | None) -> str:
     for t in targets:
         if t is None:
             continue
         if t.process_name:
-            return t.process_name.removesuffix(".exe").strip().title() or t.process_name
+            known = _APP_NAMES.get(t.process_name.lower())
+            return known or t.process_name.removesuffix(".exe").strip().title() or t.process_name
         if t.window_title:
             return t.window_title
     return "this app"
@@ -315,6 +337,12 @@ def _shown(name: str, because: str = "") -> str:
     return short if because in _squash(short) else f"{line[:60]} … {because} …"
 
 
+def _any_of(titles: Iterable[str], pattern: str) -> re.Pattern[str]:
+    """``pattern`` with its {} standing for any of these; without any, it matches nothing."""
+    names = [re.escape(t.strip(" /").lower()) for t in titles if t.strip(" /")]
+    return re.compile(pattern.replace("{}", "|".join(names)) if names else r"(?!)")
+
+
 class Guardian:
     def __init__(self, cfg: GuardianConfig, own_pid: int) -> None:
         self._own_pid = own_pid
@@ -322,7 +350,12 @@ class Guardian:
         self._messaging_procs = frozenset(p.lower() for p in cfg.messaging_processes)
         self._messaging_titles = tuple(t.lower() for t in cfg.messaging_titles if t)
         self._mail_procs = frozenset(p.lower() for p in cfg.mail_processes)
-        self._mail_titles = tuple(t.lower() for t in cfg.mail_titles if t)
+        self._mail_title_re = _any_of(cfg.mail_titles, r"(?<!\w)(?:{})(?!\w)")
+        # "general - Acme - Slack", "(2) WhatsApp", "Home / X", but not "Re: Slack rollout"
+        between = r"\s[-\u2013\u2014|/]\s"
+        self._chat_title_re = _any_of(
+            cfg.messaging_titles,
+            rf"(?:^|{between})\W*(?:\d+\+?\)\s*)?(?:{{}})(?: web\b[^-|]*)?(?=\s*$|{between})")
         self._review_re = _compile_words(cfg.review_words)
         self._approve_re = _compile_words(cfg.approve_words)
 
@@ -340,19 +373,29 @@ class Guardian:
         app = foreground.process_name.lower()
         title = foreground.window_title.lower() or foreground.name.lower()
         return app in self._mail_procs or (
-            app in _BROWSERS and any(t in title for t in self._mail_titles))
+            app in _BROWSERS and bool(self._mail_title_re.search(title)))
 
-    def _waits_to_send(self, what: str, target: TargetInfo | None,
-                       foreground: TargetInfo) -> bool:
-        """Whether ``what`` (squashed) sends something that should wait for a go-ahead. Only
-        what is surely a chat gets by with a countdown: webmail can have any title."""
-        if not _SENDS.search(what) or _SENDS_NOTHING.search(what):
-            return False
-        # The control's own window, which needn't be the one in front.
-        place = target if target is not None and target.window_title else foreground
-        same_app = target is None or target.process_name.lower() in (
-            "", place.process_name.lower())
-        return not (same_app and self.is_messaging(place) and not self.is_mail(place))
+    def _is_chat(self, place: TargetInfo) -> bool:
+        """Surely a chat, and not an email about one."""
+        app = place.process_name.lower()
+        title = place.window_title.lower() or place.name.lower()
+        chat = app in self._messaging_procs or bool(self._chat_title_re.search(title))
+        return chat and not self.is_mail(place)
+
+    @staticmethod
+    def _place(target: TargetInfo | None, foreground: TargetInfo) -> TargetInfo | None:
+        """The window a step happens in: the control's own, which needn't be the one in front.
+        None if that can't be told."""
+        if target is None:
+            return foreground
+        place = target if target.window_title else foreground
+        return place if target.process_name.lower() in ("", place.process_name.lower()) else None
+
+    def _waits_to_send(self, target: TargetInfo | None, foreground: TargetInfo) -> bool:
+        """Whether something sent here waits for a go-ahead. Only what is surely a chat gets by
+        with a countdown: webmail can have any title."""
+        place = self._place(target, foreground)
+        return place is None or not self._is_chat(place)
 
     def _own_foreground(self, foreground: TargetInfo) -> bool:
         return bool(self._own_pid and foreground.process_id == self._own_pid)
@@ -477,7 +520,10 @@ class Guardian:
         if (self._approve_re.search(hay) or _SPENDS.search(hay) or _AMOUNT.search(action.review)
                 or (tname and self._approve_re.search(tname))):
             return Review(Verdict.APPROVE, action.review)
-        if self._waits_to_send(hay, target, foreground):
+        said, place = _NOT_SENT.sub(" ", hay), self._place(target, foreground)
+        sends = _SENDS.search(said) or _EMAILS.search(said) or (
+            place is not None and self.is_mail(place) and _MAILS_ON.search(said))
+        if sends and self._waits_to_send(target, foreground):
             return Review(Verdict.APPROVE, action.review, mail=True)
         return Review(Verdict.REVIEW, action.review)
 
@@ -619,7 +665,8 @@ class Guardian:
                 return ask(Verdict.APPROVE, deal.group() if deal else norm)
         words = full if kind in _BUTTONS else norm
         if m := self._review_re.search(words):
-            if self._waits_to_send(words, target, foreground):
+            sends = _SENDS.search(words) and not _SENDS_NOTHING.search(words)
+            if sends and self._waits_to_send(target, foreground):
                 return dataclasses.replace(ask(Verdict.APPROVE, m.group()), mail=True)
             return ask(Verdict.REVIEW, m.group())
         if norm == "allow":  # a site asking for the camera, an app asking for access
