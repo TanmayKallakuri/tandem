@@ -14,14 +14,14 @@ import sys
 import time
 from collections.abc import Callable
 from dataclasses import replace
-from typing import Any, get_args
+from typing import TYPE_CHECKING, Any, get_args
 
 from PySide6.QtCore import QTimer
 from PySide6.QtGui import QAction, QActionGroup, QColor, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 from . import actions as act
-from . import cli_files
+from . import cli_files, sdk
 from .brain import Brain, TaskResult, jsonl_logger
 from .capture import MssScreen
 from .config import (
@@ -55,15 +55,18 @@ from .ui.reviewer import QtReviewer
 from .ui.setup_window import SetupWindow
 from .ui.speed_card import SpeedCard
 from .voice.intents import is_refusal
-from .voice.session import VoiceSession
 from .watchdog import InputWatchdog, hotkey_free
 from .win import autostart, clipboard, integrity
 from .win.credentials import load_api_key
 from .win.cursor import SystemCursorHider, reset_system_cursors
-from .win.single import HELLO, QUIT, SETUP, TrayServer, ask_running
+from .win.single import HELLO, QUIT, SETUP, TrayServer, ask_running, say_ready
+
+if TYPE_CHECKING:
+    from .voice.session import VoiceSession
 
 log = logging.getLogger(__name__)
 
+PRELOAD_AFTER_S = 0.5  # what opens at the start is drawn first
 SPEEDS_AFTER_S = 2.5  # from the end of a task to the card about speeds: read the result first
 SPEEDS_SEEN_S = 8.0  # how long that card is up before it counts as seen
 
@@ -842,6 +845,8 @@ class App:
 
     def start_voice(self) -> None:
         if self.voice is None:
+            from .voice.session import VoiceSession
+
             self.voice = VoiceSession(
                 replace(self.cfg.voice, vocabulary=self._voice_vocabulary()),
                 on_utterance=self._marshal(self.on_utterance),
@@ -1287,6 +1292,8 @@ def run_app(cfg: Config, *, task: str | None = None, exit_when_done: bool = Fals
         app.tray_server = server
         server.serve(app._marshal(app.on_second_start))
     _start_freeze_detector(loop)
+    if cfg.backend != "cli":
+        loop.call_later(PRELOAD_AFTER_S, sdk.preload)
 
     if task:
         if exit_when_done:
@@ -1298,6 +1305,7 @@ def run_app(cfg: Config, *, task: str | None = None, exit_when_done: bool = Fals
         QTimer.singleShot(0, app.open_setup)
     elif greet and app.tray is not None:
         app.tray.showMessage("tandem", f"Press {app.cfg.hotkey} and tell Claude what to do.")
+    QTimer.singleShot(0, say_ready)  # after the window above, if there is one
 
     with loop:
         loop.run_forever()

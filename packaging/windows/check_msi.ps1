@@ -39,7 +39,7 @@ Check ((& "$app\tools\ant.exe" --version) -match 'ant') 'ant --version'
 Check ($LASTEXITCODE -eq 0) 'imports and libraries'
 
 $run = Start-Process "$app\runtime\pythonw.exe" -ArgumentList "`"$PSScriptRoot\check_msi.py`"", "`"$app`"", 'app', "`"$T\windows.json`"" -PassThru -WindowStyle Hidden
-$ended = $run.WaitForExit(40000)
+$ended = $run.WaitForExit(120000)  # a first start: Windows checks every file
 if (-not $ended) { Stop-Process -Id $run.Id -Force; $run.WaitForExit() }
 $log = Get-ChildItem "$env:LOCALAPPDATA\tandem" -Recurse -Filter '*.log' -ErrorAction SilentlyContinue | Get-Content
 Check ($ended -and $run.ExitCode -eq 0) "the app starts, and quits when asked$(if ($ended) { " (code $($run.ExitCode))" })"

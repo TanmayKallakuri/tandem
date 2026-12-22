@@ -9,12 +9,14 @@ from __future__ import annotations
 
 import ctypes
 import importlib
+import importlib.util
 import json
 import os
 import pkgutil
 import re
 import sys
 import wave
+import zipfile
 from ctypes import wintypes
 from pathlib import Path
 
@@ -51,6 +53,23 @@ def runtime_must_be_ours() -> None:
     print("ok: the Visual C++ runtime is tandem's own:", *sorted({Path(p).name for p in used}))
 
 
+def anthropic_from_its_archive() -> int:
+    """Also the modules it only loads when they are used: Python doesn't find every kind of
+    folder in an archive."""
+    archive = APP / "runtime" / "anthropic.zip"
+    spec = importlib.util.find_spec("anthropic")
+    assert spec and Path(spec.origin or "").is_relative_to(archive), spec
+    with zipfile.ZipFile(archive) as z:
+        inside = {n.removesuffix(".pyc").removesuffix("/__init__").replace("/", ".")
+                  for n in z.namelist() if n.endswith(".pyc")}
+    for name in sorted(n for n in inside if not n.endswith("__main__")):
+        try:
+            importlib.import_module(name)
+        except ImportError as exc:  # some are for other companies' clouds, with their packages
+            assert not (exc.name or "").startswith("anthropic"), f"{name}: {exc}"
+    return len(inside)
+
+
 def load() -> None:
     assert Path(sys.executable).is_relative_to(APP), sys.executable
     assert all(Path(p).is_relative_to(APP) for p in sys.path if p), sys.path
@@ -66,7 +85,7 @@ def load() -> None:
     names |= {"PySide6.QtCore", "PySide6.QtGui", "PySide6.QtWidgets", "shiboken6.Shiboken"}
     for name in sorted(names):
         importlib.import_module(name)
-    print(f"ok: {len(names)} imports")
+    print(f"ok: {len(names)} imports, and {anthropic_from_its_archive()} modules of anthropic")
     search = 0x00000100 | 0x00001000  # the library's own folder and the usual ones
     libraries = [p for p in (APP / "runtime").rglob("*") if p.suffix.lower() in (".dll", ".pyd")]
     for path in libraries:

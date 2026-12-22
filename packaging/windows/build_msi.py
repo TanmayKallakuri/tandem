@@ -55,6 +55,7 @@ PUBLISHER = "Tanmay Kallakuri"
 CSC = Path(os.environ.get("SYSTEMROOT", r"C:\Windows"),
            r"Microsoft.NET\Framework64\v4.0.30319\csc.exe")
 
+ANTHROPIC_ZIP = "anthropic.zip"
 # Leaves about 100 of Windows' 260 characters for "C:\\Users\\<name>\\...\\tandem-app\\".
 MAX_PATH_IN_APP = 160
 LEFT_OUT = ("av",)  # its wheel carries GPL libraries; msi/av_stub.py stands in
@@ -240,6 +241,22 @@ def write_file_list(stage: Path) -> None:
     (stage / "files.txt").write_text("\n".join(lines) + "\n", "utf-8", newline="\r\n")
 
 
+def pack_anthropic(runtime: Path) -> None:
+    """The compiled files of Anthropic's library in one archive that Python loads them from.
+    There are 3,700, and Windows checks each file it hasn't seen before: loading them one by
+    one made the first start slow. (Their names also passed 260 characters for some people.)"""
+    folder = runtime / "Lib" / "site-packages" / "anthropic"
+    with zipfile.ZipFile(runtime / ANTHROPIC_ZIP, "w", zipfile.ZIP_STORED) as archive:
+        for path in [folder, *sorted(folder.rglob("*"))]:
+            name = path.relative_to(folder.parent).as_posix()
+            stamp = (2026, 1, 1, 0, 0, 0)  # the same commit gives the same archive
+            if path.is_dir():  # Python 3.13 finds a folder without __init__ only if it is listed
+                archive.writestr(zipfile.ZipInfo(f"{name}/", stamp), b"")
+            elif path.suffix != ".py":
+                archive.writestr(zipfile.ZipInfo(name, stamp), path.read_bytes())
+    shutil.rmtree(folder)
+
+
 def stage_app(source: Path, work: Path, commit: str, version: str) -> tuple[Path, Path]:
     """The folder as it will be installed, and the icon."""
     stage = work / "stage"
@@ -247,7 +264,8 @@ def stage_app(source: Path, work: Path, commit: str, version: str) -> tuple[Path
     with zipfile.ZipFile(io.BytesIO(download(PYTHON_URL, PYTHON_SHA256))) as archive:
         archive.extractall(runtime)
     # With this file Python looks nowhere else: no other packages, settings or PYTHON... variables.
-    (runtime / "python313._pth").write_text("python313.zip\n.\nLib\\site-packages\n", "ascii")
+    (runtime / "python313._pth").write_text(
+        f"python313.zip\n{ANTHROPIC_ZIP}\n.\nLib\\site-packages\n", "ascii")
     site = runtime / "Lib" / "site-packages"
     add_packages(source, site, work, commit)
     prune(runtime)
@@ -264,11 +282,8 @@ def stage_app(source: Path, work: Path, commit: str, version: str) -> tuple[Path
     python = runtime / "python.exe"
     compile_all = [python, "-I", "-m", "compileall", "-q", "-j", "2", "--invalidation-mode",
                    "unchecked-hash", "-s", stage, "-p", "tandem-app"]
-    # Its names are so long that with __pycache__ in the path they pass Windows' 260 characters
-    # for some people. So only the compiled files, in the same place as the sources were.
     run(*compile_all, "-b", site / "anthropic")
-    for path in (site / "anthropic").rglob("*.py"):
-        path.unlink()
+    pack_anthropic(runtime)
     run(*compile_all, site)
     icon = work / "tandem.ico"
     run(python, "-I", "-B", source / "msi" / "make_icon.py", icon)

@@ -25,8 +25,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 
-import anthropic
-
+from . import sdk
 from .config import ConfigError, config_dir, from_dict
 from .login import saved_login
 
@@ -166,6 +165,9 @@ async def check_login(client_factory: Callable[..., Any] | None = None) -> KeyCh
     login = saved_login()
     if login is None:
         return KeyCheck.REJECTED
+    await sdk.load()
+    import anthropic
+
     try:
         options = login.client_options()
     except anthropic.CredentialsError as exc:
@@ -176,6 +178,9 @@ async def check_login(client_factory: Callable[..., Any] | None = None) -> KeyCh
 
 async def _try_client(options: dict[str, Any],
                       client_factory: Callable[..., Any] | None) -> KeyCheck:
+    await sdk.load()
+    import anthropic
+
     client = (client_factory or anthropic.AsyncAnthropic)(
         **options, max_retries=0, timeout=15.0)
     try:

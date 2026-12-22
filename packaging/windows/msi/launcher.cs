@@ -13,6 +13,7 @@ using System.Text;
 using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
+using Microsoft.Win32.SafeHandles;
 
 internal static class Launcher
 {
@@ -21,6 +22,7 @@ internal static class Launcher
     private const string Title = "tandem couldn't start";
     private const string Website = "https://tandem-for-windows.vercel.app/#download";
     private const int WatchMs = 60000;
+    private const int CardAfterMs = 1500, CardUntilMs = 180000;
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern IntPtr OpenEvent(uint access, bool inherit, string name);
@@ -96,7 +98,43 @@ internal static class Launcher
 
     private static int Start(string home, string[] args)
     {
-        List<string> bad = Missing(home);
+        var line = new StringBuilder("-I -m tandem_start");
+        foreach (string arg in args)
+            line.Append(' ').Append(Quote(arg));
+        var info = new ProcessStartInfo(Path.Combine(home, @"runtime\pythonw.exe"), line.ToString());
+        info.UseShellExecute = false;
+        info.WorkingDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+
+        List<string> bad = null;
+        Process app = null;
+        Win32Exception refused = null;
+        // tandem sets this event when it is on screen (src/tandem/win/single.py, say_ready).
+        string name = @"Local\tandem-ready-" + Process.GetCurrentProcess().Id;
+        using (var ready = new EventWaitHandle(false, EventResetMode.ManualReset, name))
+        {
+            info.EnvironmentVariables["TANDEM_READY"] = name;
+            var starting = new Thread(delegate()
+            {
+                bad = Missing(home);
+                if (bad.Count > 0)
+                    return;
+                try { app = Process.Start(info); }
+                catch (Win32Exception exc) { refused = exc; return; }
+                AllowSetForegroundWindow(app.Id);
+                using (var ended = new ManualResetEvent(false))
+                {
+                    ended.SafeWaitHandle = new SafeWaitHandle(app.Handle, false);
+                    WaitHandle.WaitAny(new WaitHandle[] { ready, ended }, CardUntilMs);
+                }
+            });
+            starting.IsBackground = true;
+            starting.Start();
+            // Opened by hand, so somebody is waiting. At login nobody is.
+            bool byHand = args.Length == 0 || args[0] == "setup";
+            if (byHand && !starting.Join(CardAfterMs))
+                Application.Run(new StartingCard(starting));
+            starting.Join();
+        }
         if (bad.Count > 0)
         {
             string some = string.Join("\n", bad.GetRange(0, Math.Min(3, bad.Count)).ToArray());
@@ -105,32 +143,117 @@ internal static class Launcher
                 "\n\nA virus scanner may have removed them.", true,
                 "missing or damaged: " + string.Join(", ", bad.ToArray()));
         }
-        var line = new StringBuilder("-I -m tandem_start");
-        foreach (string arg in args)
-            line.Append(' ').Append(Quote(arg));
-        var info = new ProcessStartInfo(Path.Combine(home, @"runtime\pythonw.exe"), line.ToString());
-        info.UseShellExecute = false;
-        info.WorkingDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        try
-        {
-            using (Process app = Process.Start(info))
-            {
-                AllowSetForegroundWindow(app.Id);
-                if (!app.WaitForExit(WatchMs) || app.ExitCode == 0)
-                    return 0;
-                string what = app.ExitCode == 2
-                    ? "tandem couldn't read your settings file.\n\nFix or delete " +
-                      @"%APPDATA%\tandem\config.toml, then start tandem again."
-                    : "tandem stopped while it was starting. The log may say why.";
-                return Problem(what, app.ExitCode != 2, "tandem ended with code " + app.ExitCode);
-            }
-        }
-        catch (Win32Exception exc)
-        {
+        if (refused != null)
             return Problem(
                 "Windows would not run part of tandem. tandem is not code-signed, so Smart App " +
-                "Control or a virus scanner may be blocking it.\n\nWindows said: " + exc.Message, false,
-                "could not start pythonw.exe: " + exc.Message);
+                "Control or a virus scanner may be blocking it.\n\nWindows said: " + refused.Message, false,
+                "could not start pythonw.exe: " + refused.Message);
+        using (app)
+        {
+            if (!app.WaitForExit(WatchMs) || app.ExitCode == 0)
+                return 0;
+            string what = app.ExitCode == 2
+                ? "tandem couldn't read your settings file.\n\nFix or delete " +
+                  @"%APPDATA%\tandem\config.toml, then start tandem again."
+                : "tandem stopped while it was starting. The log may say why.";
+            return Problem(what, app.ExitCode != 2, "tandem ended with code " + app.ExitCode);
+        }
+    }
+
+    // Something to look at while Windows reads tandem's files for the first time. It takes no
+    // focus, goes away by itself, and a click hides it.
+    private sealed class StartingCard : Form
+    {
+        private readonly Thread starting;
+        private readonly float dpi;
+        private readonly System.Windows.Forms.Timer tick = new System.Windows.Forms.Timer { Interval = 30 };
+        private readonly Stopwatch since = Stopwatch.StartNew();
+        private readonly bool plain = SystemInformation.HighContrast;
+
+        public StartingCard(Thread starting)
+        {
+            this.starting = starting;
+            using (Graphics g = CreateGraphics())
+                dpi = g.DpiX / 96f;
+            Text = "Starting tandem";
+            FormBorderStyle = FormBorderStyle.None;
+            StartPosition = FormStartPosition.CenterScreen;
+            ShowInTaskbar = false;
+            TopMost = true;
+            DoubleBuffered = true;
+            AutoScaleMode = AutoScaleMode.None;
+            ClientSize = new Size(Px(392), Px(108));
+            BackColor = plain ? SystemColors.Window : ColorTranslator.FromHtml("#FBF8F3");
+            ForeColor = plain ? SystemColors.WindowText : ColorTranslator.FromHtml("#2A2622");
+            string family = SystemFonts.MessageBoxFont.FontFamily.Name;
+            Say("Starting tandem", new Font(family, Px(19), FontStyle.Bold, GraphicsUnit.Pixel), 20, ForeColor);
+            Say("The first start after installing takes longer.",
+                new Font(family, Px(13), GraphicsUnit.Pixel), 49,
+                plain ? ForeColor : ColorTranslator.FromHtml("#6B635A"));
+            Click += delegate { Hide(); };
+            tick.Tick += delegate
+            {
+                if (starting.IsAlive)
+                    Invalidate(new Rectangle(0, Px(80), Width, Px(10)));
+                else
+                    Close();
+            };
+            tick.Start();
+        }
+
+        private void Say(string text, Font font, int top, Color colour)
+        {
+            var label = new Label { Text = text, Font = font, AutoSize = true, ForeColor = colour,
+                                    BackColor = Color.Transparent, Location = new Point(Px(84), Px(top)) };
+            label.Click += delegate { Hide(); };
+            Controls.Add(label);
+        }
+
+        private int Px(int at96) { return (int)Math.Round(at96 * dpi); }
+
+        protected override bool ShowWithoutActivation { get { return true; } }
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                CreateParams p = base.CreateParams;
+                p.ExStyle |= 0x08000000 | 0x00000080;  // never takes the focus, not in Alt+Tab
+                p.ClassStyle |= 0x00020000;  // a shadow
+                return p;
+            }
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            Color clay = plain ? SystemColors.Highlight : ColorTranslator.FromHtml("#C2573A");
+            using (var edge = new Pen(plain ? ForeColor : ColorTranslator.FromHtml("#DDD4C6"), Px(1)))
+                g.DrawRectangle(edge, 0, 0, Width - Px(1), Height - Px(1));
+            // The two rings of tandem's icon.
+            using (var one = new Pen(clay, 3.4f * dpi))
+            using (var two = new Pen(ForeColor, 3.4f * dpi))
+            {
+                g.DrawEllipse(one, Px(24), Px(28), Px(27), Px(27));
+                g.DrawEllipse(two, Px(37), Px(28), Px(27), Px(27));
+            }
+            // A line that keeps moving, so it is clear that something is.
+            float left = Px(24), width = Width - Px(48), y = Px(85), part = width * 0.28f;
+            using (var rail = new Pen(plain ? ForeColor : ColorTranslator.FromHtml("#E9E2D6"), Px(2)))
+                g.DrawLine(rail, left, y, left + width, y);
+            double t = since.ElapsedMilliseconds % 1800 / 1800.0;
+            float at = SystemInformation.UIEffectsEnabled
+                ? (float)((1 - Math.Cos(t * 2 * Math.PI)) / 2) * (width - part) : 0;
+            using (var moving = new Pen(clay, Px(3)))
+                g.DrawLine(moving, left + at, y, left + at + part, y);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+                tick.Dispose();
+            base.Dispose(disposing);
         }
     }
 

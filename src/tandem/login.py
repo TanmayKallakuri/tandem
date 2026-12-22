@@ -36,8 +36,6 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 
-import anthropic
-
 from .config import data_dir
 
 log = logging.getLogger(__name__)
@@ -87,6 +85,8 @@ class Login:
                                         "credentials_path": str(_tokens_file())}
             config.pop("base_url", None)
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            import anthropic  # see sdk.py
+
             raise anthropic.CredentialsError(
                 f"tandem's login can't be read ({type(exc).__name__})") from None
         # Spelled out, or ANTHROPIC_BASE_URL would decide who gets the token.

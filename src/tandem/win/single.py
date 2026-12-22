@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ctypes
 import logging
+import os
 import threading
 from collections.abc import Callable
 from ctypes import wintypes
@@ -48,6 +49,16 @@ def ask_running(request: str, name: str = _NAME) -> bool | None:
     _k32.SetEvent(event)
     _k32.CloseHandle(event)
     return True
+
+
+def say_ready() -> None:
+    """Tell tandem.exe that tandem is on screen, so that it takes its "Starting" card away
+    (packaging/windows/msi/launcher.cs). Without tandem.exe this does nothing."""
+    name = os.environ.pop("TANDEM_READY", "")  # not for the programs tandem starts
+    event = _k32.OpenEventW(_EVENT_MODIFY_STATE, False, name) if name else None
+    if event:
+        _k32.SetEvent(event)
+        _k32.CloseHandle(event)
 
 
 class TrayServer:

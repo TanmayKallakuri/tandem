@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import ctypes
+import os
 import queue
 import subprocess
 import sys
 import uuid
+from ctypes import wintypes
 
 import pytest
 
-from tandem.win.single import HELLO, SETUP, TrayServer, ask_running
+from tandem.win.single import HELLO, SETUP, TrayServer, ask_running, say_ready
 
 
 @pytest.fixture
@@ -87,3 +90,26 @@ def test_of_two_that_start_together_only_one_stays(name):
     assert second.claim()  # and the loser held on to nothing
     second.close()
     assert ask_running(SETUP, name) is False
+
+
+def test_tandem_says_once_that_it_is_on_screen(name, monkeypatch):
+    k32 = ctypes.WinDLL("kernel32")
+    k32.CreateEventW.restype = wintypes.HANDLE
+    k32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    event = k32.CreateEventW(None, True, False, f"Local\\{name}")
+    monkeypatch.setenv("TANDEM_READY", f"Local\\{name}")
+    try:
+        say_ready()
+        assert k32.WaitForSingleObject(event, 0) == 0  # signalled
+        assert "TANDEM_READY" not in os.environ
+        say_ready()  # nobody waits any more
+    finally:
+        k32.CloseHandle(event)
+
+
+def test_saying_so_to_nobody_does_nothing(name, monkeypatch):
+    monkeypatch.setenv("TANDEM_READY", f"Local\\{name}")
+    say_ready()
+    monkeypatch.delenv("TANDEM_READY", raising=False)
+    say_ready()

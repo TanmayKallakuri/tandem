@@ -7,11 +7,12 @@ import logging
 import math
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import numpy as np
+if TYPE_CHECKING:
+    import numpy as np
 
-from .session import StreamFactory, _default_stream_factory, find_input_device
+    from .session import StreamFactory
 
 log = logging.getLogger(__name__)
 
@@ -20,6 +21,8 @@ QUIET_DB, LOUD_DB = -58.0, -14.0  # what counts as silence and as a full-height 
 
 def loudness(frame: np.ndarray) -> float:
     """0 (silence) to 1 (loud speech) for a block of 16-bit samples."""
+    import numpy as np  # not at the top: the setup window shouldn't wait for it
+
     if not len(frame):
         return 0.0
     rms = math.sqrt(float(np.mean(np.square(frame.astype(np.float64))))) / 32768.0
@@ -32,8 +35,8 @@ class LevelMeter:
     """Opens one microphone at a time. Every audio call runs on one helper thread, in
     order, so switching quickly can't leave two open and the window never waits."""
 
-    def __init__(self, *, stream_factory: StreamFactory = _default_stream_factory,
-                 device_resolver: Callable[[str], int | None] = find_input_device) -> None:
+    def __init__(self, *, stream_factory: StreamFactory | None = None,
+                 device_resolver: Callable[[str], int | None] | None = None) -> None:
         self._factory = stream_factory
         self._resolve = device_resolver
         self._thread = ThreadPoolExecutor(1, thread_name_prefix="tandem-setup-audio")
@@ -64,7 +67,10 @@ class LevelMeter:
         self._close()
         stream = None
         try:
-            stream = self._factory(self._resolve(name), self._on_frame)
+            from .session import _default_stream_factory, find_input_device
+
+            device = (self._resolve or find_input_device)(name)
+            stream = (self._factory or _default_stream_factory)(device, self._on_frame)
             stream.start()
         except Exception as exc:
             log.warning("could not open the microphone: %s", type(exc).__name__)

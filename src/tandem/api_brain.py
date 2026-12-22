@@ -45,12 +45,11 @@ import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any
-
-import anthropic
+from typing import TYPE_CHECKING, Any
 
 from . import actions as act
 from . import executor as executor_mod
+from . import sdk
 from .brain import (
     FINISHED_MSG,
     REMEMBER_HELP,
@@ -83,6 +82,9 @@ from .executor import Executor
 from .login import Login
 from .prompt import build_system_prompt
 from .win import integrity
+
+if TYPE_CHECKING:
+    import anthropic
 
 log = logging.getLogger(__name__)
 
@@ -644,7 +646,7 @@ class ApiBrain(Brain):
         )
         self._api_key = api_key
         self._login = login
-        self._client_factory = client_factory or anthropic.AsyncAnthropic
+        self._client_factory = client_factory
         self.streamed_execution = streamed_execution
         self._max_tokens_override = max_tokens
         self._retry_delays = retry_delays_s
@@ -684,6 +686,9 @@ class ApiBrain(Brain):
     async def connect(self) -> Any:  # type: ignore[override]
         """The API client; also (re)builds the frozen system prompt when it went stale (new
         day or edited preferences), which starts a fresh conversation."""
+        await sdk.load()  # first: explaining what went wrong below needs it too
+        import anthropic
+
         async with self._connect_lock:
             if self._api is not None and self._stale():
                 await self._close_unlocked()
@@ -693,7 +698,8 @@ class ApiBrain(Brain):
                     raise MissingKeyError("no login and no API key")
                 options = (self._login.client_options() if self._login is not None
                            else {"api_key": self._api_key})
-                self._api = self._client_factory(**options, max_retries=0)
+                self._api = (self._client_factory or anthropic.AsyncAnthropic)(
+                    **options, max_retries=0)
                 self._system_text = self._build_system()
                 self._messages = []
                 self._connected_key = self._session_key()
@@ -1193,6 +1199,8 @@ class ApiBrain(Brain):
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
+                import anthropic
+
                 if isinstance(exc, anthropic.BadRequestError):
                     # Something in the history may be what the API refused: start clean, but
                     # leave enough for "continue" to make sense.
@@ -1312,6 +1320,8 @@ def _stopped(steps: list[StepResult]) -> dict[str, Any]:
 
 
 def _retryable(exc: BaseException) -> bool:
+    import anthropic
+
     if isinstance(exc, anthropic.APIStatusError):
         # An error in mid-stream arrives on a 200 response; only its type tells what it is.
         return exc.status_code in RETRYABLE_STATUS or exc.type in TRANSIENT_ERRORS
@@ -1323,6 +1333,8 @@ def _retryable(exc: BaseException) -> bool:
 def _limit_wait(exc: BaseException) -> float | None:
     """Seconds until a rate-limited request may be sent again. None if this isn't a rate
     limit, or is one that waiting doesn't lift (the account's monthly spending cap)."""
+    import anthropic
+
     if not isinstance(exc, anthropic.APIStatusError):
         return None
     if exc.status_code != 429 and exc.type != "rate_limit_error":
@@ -1374,6 +1386,8 @@ def _final_reply(turn: Turn) -> tuple[str, bool]:
 
 def friendly_error(exc: BaseException) -> str:
     """A sentence the user can act on, never a stack trace."""
+    import anthropic
+
     if isinstance(exc, anthropic.APIConnectionError):  # first: renewing a login raises both
         return "Couldn't reach the Anthropic API. Check the internet connection."
     if isinstance(exc, anthropic.WorkloadIdentityError):  # the login couldn't be renewed
