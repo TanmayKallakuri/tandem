@@ -79,7 +79,7 @@ def scan(data: bytes) -> list[str]:
         raise SystemExit(f"{PRIVATE_WORDS.name} is missing: list what must never be published")
     patterns = {
         **{f"private word {n}": word for n, word in
-           enumerate(PRIVATE_WORDS.read_text("utf-8").split(), 1)},
+           enumerate(filter(None, PRIVATE_WORDS.read_text("utf-8").splitlines()), 1)},
         "user name": re.escape(getpass.getuser()),
         "home path": r"[a-z]:[\\/]+users[\\/]",
         "API key": r"sk-ant-[a-z0-9_\-]{8,}",

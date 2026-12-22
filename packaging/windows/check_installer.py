@@ -131,6 +131,11 @@ def main() -> None:
             (zipped / f"{module}.py").write_text(f"open({str(ran)!r}, 'a').write('{module} ')\n")
         shortcut(menu / "tandem.lnk", r"C:\Windows\notepad.exe", "theirs")
         fake_wheel(zipped, "1.0")
+        mine = env.get("PROCESSOR_ARCHITECTURE", "AMD64")
+        env["PROCESSOR_ARCHITECTURE"] = "ARM64"
+        code, out = run("Install tandem.cmd", "n\n", "-HasNvidia", "no")
+        check(code != 0 and "ARM processor" in out and not programs.exists(), "ARM is refused", out)
+        env["PROCESSOR_ARCHITECTURE"] = mine
         code, out = run("Install tandem.cmd", "n\n", "-HasNvidia", "no")
         check(code == 0 and "tandem 1.0 is installed" in out, "it installs", out)
         check(not ran.exists(), "files next to the download are not run")
@@ -170,7 +175,7 @@ def main() -> None:
         log.parent.mkdir()
         log.write_text("x")
         others = Path(env["APPDATA"]) / "tandem/another program.db"
-        for file in (others, others.with_name("config.toml")):
+        for file in (others, *map(others.with_name, ("config.toml", "config-x1.tmp"))):
             file.write_text("x")
         subprocess.run(
             ["cmdkey", f"/generic:{KEY}", "/user:x", "/pass:not-a-real-key"],

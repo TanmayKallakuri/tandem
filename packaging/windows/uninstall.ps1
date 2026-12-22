@@ -73,10 +73,14 @@ function Uninstall-Tandem {
 
     # Only what tandem itself writes: another program may use a folder with the same name.
     $data = @()
-    if ($env:APPDATA) { $data += @{ path = (Join-Path $env:APPDATA 'tandem'); what = 'your settings and saved preferences'; names = 'config.toml', 'preferences.md', 'setup.json' } }
+    if ($env:APPDATA) { $data += @{ path = (Join-Path $env:APPDATA 'tandem'); what = 'your settings and saved preferences'; names = 'config.toml', 'config-*.tmp', 'preferences.md', 'setup.json' } }
     if ($env:LOCALAPPDATA) { $data += @{ path = (Join-Path $env:LOCALAPPDATA 'tandem'); what = 'activity and crash logs'; names = 'logs', 'workdir' } }
-    foreach ($d in $data) { $path = $d.path; $d.files = @($d.names | ForEach-Object { Join-Path $path $_ }) }
-    $data = @($data | Where-Object { @($_.files | Where-Object { Test-Path -LiteralPath $_ }).Count })
+    foreach ($d in $data) {
+        $names = $d.names
+        $d.files = @(Get-ChildItem -LiteralPath $d.path -Force -ErrorAction SilentlyContinue |
+            Where-Object { $name = $_.Name; @($names | Where-Object { $name -like $_ }).Count } | ForEach-Object { $_.FullName })
+    }
+    $data = @($data | Where-Object { $_.files.Count })
     $hasKey = Test-StoredKey
 
     if (-not $installed -and -not $links.Count) {

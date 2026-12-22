@@ -89,7 +89,8 @@ def is_review_approval(text: str) -> bool:
 
 
 _REFUSALS = frozenset({"stop", "no", "nope", "dont", "not", "never", "wait", "cancel", "abort",
-                       "halt", "hang", "hold", "wrong", "cant", "shouldnt"})
+                       "halt", "hang", "hold", "wrong", "cant", "shouldnt",
+                       "isnt", "doesnt", "wont"})
 
 
 def is_refusal(text: str) -> bool:

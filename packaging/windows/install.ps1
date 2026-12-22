@@ -161,6 +161,10 @@ function Install-Tandem {
         Say 'Note: tandem is made for Windows 11. It may not work properly on this computer.'
     }
 
+    if ('ARM64' -in $env:PROCESSOR_ARCHITECTURE, $env:PROCESSOR_ARCHITEW6432) {
+        Fail 'This computer has an ARM processor. tandem needs one from Intel or AMD. Nothing was changed.'
+    }
+
     $script:whyNot = $null
     $script:never = $false
     $python = Find-Python

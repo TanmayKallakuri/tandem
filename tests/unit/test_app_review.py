@@ -162,7 +162,8 @@ def test_only_a_yes_meant_for_claude_approves_a_payment(text, awake, want):
 @pytest.mark.parametrize("verdict", [Verdict.REVIEW, Verdict.APPROVE])
 @pytest.mark.parametrize("text", ["no no no", "wait wait", "Wait, wait!", "stop don't",
                                   "don't buy it", "Don\u2019t send that", "please not that one",
-                                  "hang on a minute", "hey that is wrong"])
+                                  "hang on a minute", "hey that is wrong",
+                                  "that isn't right"])
 def test_anything_that_sounds_like_a_no_stops_the_step(text, verdict):
     app, pressed = voice_app(asked_ago=5.0, verdict=verdict)
     app.on_utterance(text, time.monotonic() - 1.0)
@@ -194,10 +195,12 @@ def test_a_no_that_began_just_before_the_card(spoke_ago, verdict, approvals, wan
     assert pressed == want
 
 
+@pytest.mark.parametrize("quick", [True, False])  # a shortcut without Claude, or a real task
 @pytest.mark.parametrize("counting", [True, False])
-def test_the_first_esc_already_stops_a_step_from_going_ahead(counting):
+def test_the_first_esc_already_stops_a_step_from_going_ahead(counting, quick):
     app, _ = voice_app(asked_ago=1.0)
-    app.task = SimpleNamespace(done=lambda: False)
+    app.task = None if quick else SimpleNamespace(done=lambda: False)
+    app._local_running = quick
     app.qt_reviewer.drop_countdown = lambda: counting
     app.on_esc_once()
     assert app.surface.notes[-1].startswith("Skipped") is counting

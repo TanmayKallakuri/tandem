@@ -899,7 +899,7 @@ class App:
             self.loop.create_task(self._submit(route.text, None, self._interrupts))
 
     def on_esc_once(self) -> None:
-        if self.running:
+        if self.running or self._local_running:
             skipped = self.qt_reviewer.drop_countdown()  # don't run it while they reach for the 2nd
             self.surface.narrate("Skipped that step. Press Esc again to stop" if skipped else
                                  "Press Esc again to stop")
