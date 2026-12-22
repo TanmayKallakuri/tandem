@@ -258,6 +258,7 @@ class SetupWindow(QWidget):
         self._logged_in = False  # to a Claude Console account, in the browser
         self._login: BrowserLogin | None = None  # one that is going on
         self._logging_out = False
+        self._login_changes = 0  # counts logins and logouts begun here
         self._untold = False  # a key or login changed here and the app doesn't know yet
         self._hearing: Hearing | None = None
         self._model_ready = True
@@ -618,8 +619,9 @@ class SetupWindow(QWidget):
         self._sync_voice_notes()
 
     async def _try_saved_login(self) -> None:
-        if (await self._do.check_login() is KeyCheck.REJECTED and self._logged_in
-                and self._login is None and not self._logging_out):
+        before = self._login_changes
+        if (await self._do.check_login() is KeyCheck.REJECTED
+                and self._login_changes == before):  # else that was about another login
             self._logged_in, self._login_problem = False, LOGIN_RAN_OUT
             self._sync_claude()
 
@@ -772,6 +774,7 @@ class SetupWindow(QWidget):
     def start_login(self) -> None:
         if self._login is None and not self._logging_out:
             self._login, self._login_problem = self._do.login(), ""
+            self._login_changes += 1
             self.copy_link.setText("Copy the link")
             self._sync_claude()
             self.setFocus(Qt.FocusReason.OtherFocusReason)  # as in save_key
@@ -822,6 +825,7 @@ class SetupWindow(QWidget):
 
     async def _log_out(self) -> bool:
         out, self._untold = LogoutResult.STILL_THERE, True  # at once: they may close it now
+        self._login_changes += 1
         try:
             out = await asyncio.to_thread(self._do.log_out)
         finally:
@@ -856,6 +860,7 @@ class SetupWindow(QWidget):
 
     async def _save_key(self, key: str) -> None:
         problem = "Windows Credential Manager didn't accept the key. Nothing was saved."
+        self._say_problem("")
         try:
             result = await self._do.check_key(key)
             if result is not KeyCheck.OK:
@@ -867,6 +872,7 @@ class SetupWindow(QWidget):
                     self._key_stored, self._replacing, problem = True, False, ""
                     if await asyncio.to_thread(self._do.logged_in):
                         await self._log_out()  # the login would come before the new key
+                        self._say_problem(self._login_problem)  # its own place is hidden now
                 else:
                     self._untold = before
         except Exception as exc:
@@ -982,8 +988,8 @@ class SetupWindow(QWidget):
         self._meter.close()  # before voice mode opens the same microphone
         try:
             # One way to Claude at a time, so nobody has to wonder which account pays.
-            if (self.use_key.isChecked() and await asyncio.to_thread(self._do.logged_in)
-                    and not await self._log_out()):
+            ended = self.use_key.isChecked() and await asyncio.to_thread(self._do.logged_in)
+            if ended and not await self._log_out():
                 problem = LOGIN_STAYS
             else:
                 problem = await self._host.apply_setup(self.changes())
@@ -1000,6 +1006,8 @@ class SetupWindow(QWidget):
         self._untold = False
         self._do.mark_done()
         self._show_page(TRY)
+        if ended:
+            self._say_problem(self._login_problem)  # if Anthropic couldn't be told
 
     def try_task(self, task: str) -> None:
         if not self._trying:

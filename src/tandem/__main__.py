@@ -184,7 +184,14 @@ def _login(*, remove: bool) -> int:
     """Log in to a Claude Console account in the browser, or out again."""
     import threading
 
-    from .login import BrowserLogin, LoginResult, LogoutResult, log_out
+    from .login import (
+        LOGOUT_TIMEOUT_S,
+        BrowserLogin,
+        LoginResult,
+        LogoutResult,
+        log_out,
+        login_dir,
+    )
     from .onboarding import KeyCheck, check_login
 
     if remove:
@@ -206,7 +213,8 @@ def _login(*, remove: bool) -> int:
                 print(f"If no page opened, open this one yourself:\n{attempt.page}")
     except KeyboardInterrupt:
         if not attempt.cancel():
-            worker.join(5)  # it cleans up after itself
+            # It cleans up after itself, which can mean telling Anthropic about it.
+            worker.join(LOGOUT_TIMEOUT_S + 5 if any(login_dir().glob("new-*")) else 1)
             print("Cancelled.")
             return 1
         worker.join()  # too late: it had just finished
