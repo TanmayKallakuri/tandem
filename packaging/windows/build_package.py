@@ -44,11 +44,13 @@ def build_wheel(work: Path, commit: str) -> Path:
 
     venv.create(work / "venv", with_pip=True)
     python = str(work / "venv" / "Scripts" / "python.exe")
+    # The tools that make the wheel could change what is in it, so they are locked as well.
     subprocess.run([python, "-m", "pip", "install", "--quiet", "--disable-pip-version-check",
-                    "build"], check=True)
+                    "--require-hashes", "--only-binary", ":all:", "-r",
+                    str(HERE / "requirements-build.txt")], check=True)
     out = work / "wheel"
-    subprocess.run([python, "-I", "-m", "build", "--wheel", "--outdir", str(out), str(stage)],
-                   check=True, stdout=subprocess.DEVNULL)
+    subprocess.run([python, "-I", "-m", "build", "--no-isolation", "--wheel", "--outdir",
+                    str(out), str(stage)], check=True, stdout=subprocess.DEVNULL)
     (wheel,) = out.glob("*.whl")
     return wheel
 

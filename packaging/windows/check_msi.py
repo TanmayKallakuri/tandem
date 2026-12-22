@@ -129,8 +129,8 @@ def speech(sound: str) -> None:
     from tandem.voice import stt
 
     if not onboarding.speech_model_ready(onboarding.Hearing.CPU):
-        print("skipped: no speech model is cached on this PC")
-        return
+        print("SKIPPED: no speech model is cached on this PC, so speech was not tried")
+        raise SystemExit(3)
     audio: np.ndarray = np.random.default_rng(0).standard_normal(32000) * 0.02
     if sound:
         with wave.open(sound) as file:

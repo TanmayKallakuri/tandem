@@ -10,7 +10,7 @@ if ($env:GITHUB_ACTIONS -ne 'true') { throw 'This installs tandem. It only runs 
 New-Item -ItemType Directory -Force $Out | Out-Null
 $Out = (Resolve-Path -LiteralPath $Out).ProviderPath
 $app = "$env:LOCALAPPDATA\Programs\tandem-app"
-$menu = "$([Environment]::GetFolderPath('Programs'))\tandem.lnk"
+$menu = "$([Environment]::GetFolderPath('Programs'))\tandem app\tandem.lnk"
 $logs = "$env:LOCALAPPDATA\tandem\logs"
 $settings = "$env:APPDATA\tandem"
 $login = "$env:LOCALAPPDATA\tandem\login"
@@ -152,8 +152,6 @@ Set-Content "$settings\config.toml" 'speed = "careful"' -Encoding ASCII
 # ------------------------------------------------------------------ repair
 $lost = "$app\runtime\Lib\site-packages\qasync\__init__.py"
 Remove-Item -LiteralPath $lost
-# Without the downloaded file: repair has to work from the copy Windows keeps.
-Move-Item -LiteralPath $Msi "$Msi.away"
 Start-Process -FilePath $menu
 Check (Wait-Window "tandem couldn't start" 60) 'a deleted file is noticed and explained'
 Start-Sleep 1
@@ -167,7 +165,6 @@ Check (Wait-Until { (Get-Tandem).Count -ge 1 } 120) 'and tandem starts again'
 Start-Sleep 8
 Save-Screen '7-after-repair'
 Check ([Win]::Find("tandem couldn't start") -eq [IntPtr]::Zero) 'without a complaint'
-Move-Item -LiteralPath "$Msi.away" $Msi
 
 # ------------------------------------------------------------------ remove, keeping personal files
 Set-PersonalFiles

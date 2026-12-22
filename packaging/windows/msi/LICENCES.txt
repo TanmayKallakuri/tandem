@@ -26,6 +26,11 @@ Microsoft Visual C++ runtime (runtime\msvcp140*.dll, vcruntime140*.dll, vcomp140
 Intel OpenMP and Math Kernel Library (inside ctranslate2)
   (c) Intel Corporation, under Intel's licences in the ctranslate2 folder.
 
+Other code inside ctranslate2
+  oneDNN, spdlog, fmt, Thrust, CUB and others, with their licences in ctranslate2-third-party.txt.
+  Parts of NVIDIA's CUDA runtime, (c) NVIDIA Corporation, under the CUDA Toolkit's licence:
+    https://docs.nvidia.com/cuda/eula/
+
 Left out on purpose
   The "av" package, because it carries GPL libraries. A small stand-in of our own takes its place.
 

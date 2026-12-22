@@ -18,6 +18,7 @@ internal static class Launcher
     private const string UpgradeCode = "{UPGRADE_CODE}";
     private const string KeyTarget = "tandem/anthropic-api-key";
     private const string Title = "tandem couldn't start";
+    private const string Website = "https://tandem-for-windows.vercel.app/#download";
     private const int WatchMs = 60000;
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
@@ -28,8 +29,12 @@ internal static class Launcher
     private static extern bool CloseHandle(IntPtr handle);
     [DllImport("user32.dll")]
     private static extern bool AllowSetForegroundWindow(int pid);
+    [DllImport("user32.dll")]
+    private static extern bool SystemParametersInfo(int action, int param, IntPtr value, int flags);
     [DllImport("msi.dll", CharSet = CharSet.Unicode)]
     private static extern int MsiEnumRelatedProducts(string upgrade, int reserved, int index, StringBuilder product);
+    [DllImport("msi.dll", CharSet = CharSet.Unicode)]
+    private static extern int MsiGetProductInfo(string product, string property, StringBuilder value, ref int length);
     [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern bool CredRead(string target, int type, int flags, out IntPtr credential);
     [DllImport("advapi32.dll")]
@@ -68,17 +73,21 @@ internal static class Launcher
             bad.Add("files.txt");
             return bad;
         }
+        int listed = 0;
         foreach (string line in File.ReadAllLines(list, Encoding.UTF8))
         {
             int tab = line.IndexOf('\t');
             if (tab < 0)
                 continue;
+            listed++;
             string size = line.Substring(0, tab), name = line.Substring(tab + 1);
             var file = new FileInfo(Path.Combine(home, name));
             // "*": a library the person may swap for their own build of it (LGPL).
             if (!file.Exists || (size != "*" && file.Length.ToString() != size))
                 bad.Add(name);
         }
+        if (listed == 0)
+            bad.Add("files.txt");  // emptied, so it says nothing
         return bad;
     }
 
@@ -90,7 +99,7 @@ internal static class Launcher
             string some = string.Join("\n", bad.GetRange(0, Math.Min(3, bad.Count)).ToArray());
             return Problem(
                 "Some of tandem's files are missing or damaged, for example:\n\n" + some +
-                "\n\nA virus scanner may have removed them. Choose Repair to put them back.",
+                "\n\nA virus scanner may have removed them.", true,
                 "missing or damaged: " + string.Join(", ", bad.ToArray()));
         }
         var line = new StringBuilder("-I -m tandem_start");
@@ -109,16 +118,15 @@ internal static class Launcher
                 string what = app.ExitCode == 2
                     ? "tandem couldn't read your settings file.\n\nFix or delete " +
                       @"%APPDATA%\tandem\config.toml, then start tandem again."
-                    : "tandem stopped while it was starting.\n\nChoose Repair to reinstall its " +
-                      "files. If that doesn't help, the log says more.";
-                return Problem(what, "tandem ended with code " + app.ExitCode);
+                    : "tandem stopped while it was starting. The log may say why.";
+                return Problem(what, app.ExitCode != 2, "tandem ended with code " + app.ExitCode);
             }
         }
         catch (Win32Exception exc)
         {
             return Problem(
                 "Windows would not run part of tandem. tandem is not code-signed, so Smart App " +
-                "Control or a virus scanner may be blocking it.\n\nWindows said: " + exc.Message,
+                "Control or a virus scanner may be blocking it.\n\nWindows said: " + exc.Message, false,
                 "could not start pythonw.exe: " + exc.Message);
         }
     }
@@ -145,8 +153,33 @@ internal static class Launcher
         return MsiEnumRelatedProducts(UpgradeCode, 0, 0, code) == 0 ? code.ToString() : null;
     }
 
-    private static int Problem(string message, string detail)
+    private static string About(string product, string property)
     {
+        int length = 1024;
+        var value = new StringBuilder(length);
+        return MsiGetProductInfo(product, property, value, ref length) == 0 ? value.ToString() : "";
+    }
+
+    // Windows takes the files from the .msi that was opened, and asks for it if it is gone.
+    private static bool HasInstaller(string product)
+    {
+        try
+        {
+            string name = About(product, "PackageName");
+            return name.Length > 0 && File.Exists(Path.Combine(About(product, "InstallSource"), name));
+        }
+        catch (ArgumentException) { return false; }
+    }
+
+    private static int Problem(string message, bool filesHelp, string detail)
+    {
+        string product = InstalledProduct();
+        bool canRepair = product != null && HasInstaller(product);
+        if (filesHelp)
+            message += canRepair
+                ? "\n\nChoose Repair to put tandem's files back."
+                : "\n\nTo put tandem's files back, download the installer again and open it. " +
+                  "Your settings and login stay as they are.";
         string logs = Path.Combine(Environment.GetEnvironmentVariable("LOCALAPPDATA") ?? "", @"tandem\logs");
         string log = Path.Combine(logs, "startup.log");
         try
@@ -174,8 +207,13 @@ internal static class Launcher
             MaximumSize = new Size(520, 0), Margin = new Padding(0, 0, 0, 16),
         });
         var buttons = new FlowLayoutPanel { AutoSize = true };
-        string product = InstalledProduct();
-        if (product != null)
+        if (filesHelp && !canRepair)
+        {
+            var website = new Button { Text = "Open the website", AutoSize = true };
+            website.Click += delegate { Process.Start(Website); };
+            buttons.Controls.Add(website);
+        }
+        if (filesHelp && canRepair)
         {
             var repair = new Button { Text = "Repair", AutoSize = true };
             repair.Click += delegate
@@ -251,12 +289,15 @@ internal static class Launcher
             if (apps.Count > 0)  // only then: another copy of tandem keeps running
             {
                 SetEvent(ask);
-                for (int i = 0; i < 100 && Running(home, "pythonw", "python").Count > 0; i++)
+                for (int i = 0; i < 300 && Running(home, "pythonw", "python").Count > 0; i++)
                     Thread.Sleep(100);
             }
             CloseHandle(ask);
         }
-        Kill(Running(home, "pythonw", "python", "ant"));
+        List<Process> left = Running(home, "pythonw", "python", "ant");
+        Kill(left);
+        if (left.Count > 0)  // one of them may have been hiding the mouse pointer
+            SystemParametersInfo(0x0057, 0, IntPtr.Zero, 0);  // SPI_SETCURSORS: the usual pointers
         return 0;
     }
 
@@ -297,7 +338,8 @@ internal static class Launcher
             return 0;
         if (ask && MessageBox.Show(
                 "tandem was removed. These personal items are still on this computer:\n\n" + what +
-                "\nDelete them too?", "Remove tandem", MessageBoxButtons.YesNo,
+                "\nDelete them too? Another copy of tandem on this computer would lose them as well. " +
+                "A login is deleted from this computer only.", "Remove tandem", MessageBoxButtons.YesNo,
                 MessageBoxIcon.Question, MessageBoxDefaultButton.Button2,
                 (MessageBoxOptions)0x40000) != DialogResult.Yes)  // topmost
             return 0;

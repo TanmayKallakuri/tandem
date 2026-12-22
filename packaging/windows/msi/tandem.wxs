@@ -6,7 +6,8 @@
            Compressed="yes">
     <SummaryInformation Description="tandem (not code-signed)" />
     <!-- Rebuilt packages of one version replace each other too. -->
-    <MajorUpgrade AllowSameVersionUpgrades="yes"
+    <!-- The old one goes inside the same step, so an update that fails puts it back. -->
+    <MajorUpgrade AllowSameVersionUpgrades="yes" Schedule="afterInstallInitialize"
                   DowngradeErrorMessage="A newer version of tandem is already installed." />
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
 
@@ -18,6 +19,11 @@
     <Property Id="MSIRESTARTMANAGERCONTROL" Value="Disable" />
     <!-- msiexec /x ... REMOVEDATA=1 also deletes settings, logs, sign-in and the saved key. -->
     <Property Id="REMOVEDATA" Secure="yes" />
+    <!-- Opening the same .msi again puts every file back. -->
+    <SetProperty Id="REINSTALL" Value="ALL" Before="CostInitialize" Sequence="both"
+                 Condition="Installed AND NOT REMOVE AND NOT REINSTALL" />
+    <SetProperty Id="REINSTALLMODE" Value="amus" After="SetREINSTALL" Sequence="both"
+                 Condition="REINSTALL AND NOT REINSTALLMODE" />
 
     <Launch Condition='Installed OR NOT %PROCESSOR_ARCHITECTURE~="ARM64"'
             Message="This computer has an ARM processor. tandem needs one from Intel or AMD." />
@@ -28,15 +34,19 @@
         <Directory Id="INSTALLFOLDER" Name="tandem-app" />
       </Directory>
     </StandardDirectory>
-    <StandardDirectory Id="ProgramMenuFolder" />
+    <StandardDirectory Id="ProgramMenuFolder">
+      <!-- A folder of its own: the zip version's entry is tandem.lnk right in the menu. -->
+      <Directory Id="MenuFolder" Name="tandem app" />
+    </StandardDirectory>
 
     <Feature Id="Main" Title="tandem">
       <Files Directory="INSTALLFOLDER" Include="$(var.Stage)\**" />
 
-      <Component Id="StartMenu" Directory="ProgramMenuFolder" Guid="*">
+      <Component Id="StartMenu" Directory="MenuFolder" Guid="*">
         <Shortcut Id="TandemShortcut" Name="tandem" Target="[INSTALLFOLDER]tandem.exe"
                   WorkingDirectory="INSTALLFOLDER" Icon="tandem.ico"
                   Description="Tell tandem what you want done on your desktop" />
+        <RemoveFolder Id="MenuFolderGone" On="uninstall" />
         <RegistryValue Root="HKCU" Key="Software\tandem-app" Name="installed" Type="integer"
                        Value="1" KeyPath="yes" />
       </Component>
@@ -63,6 +73,10 @@
     <!-- "[INSTALLFOLDER]." because a backslash right before the quote would escape it. -->
     <CustomAction Id="QuitTandem" BinaryRef="Helper" ExeCommand='--quit "[INSTALLFOLDER]." [UILevel]'
                   Execute="immediate" Return="check" />
+    <!-- Removing has to work even where Windows or a virus scanner won't run the helper. -->
+    <CustomAction Id="QuitBeforeRemoving" BinaryRef="Helper"
+                  ExeCommand='--quit "[INSTALLFOLDER]." [UILevel]'
+                  Execute="immediate" Return="ignore" />
     <CustomAction Id="RemoveDataAsk" BinaryRef="Helper" ExeCommand="--remove-data ask"
                   Execute="immediate" Return="ignore" />
     <CustomAction Id="RemoveDataYes" BinaryRef="Helper" ExeCommand="--remove-data yes"
@@ -71,7 +85,8 @@
                   ExeCommand='"[INSTALLFOLDER]tandem.exe"' Return="asyncNoWait" />
 
     <InstallExecuteSequence>
-      <Custom Action="QuitTandem" Before="InstallValidate" />
+      <Custom Action="QuitTandem" Before="InstallValidate" Condition='NOT REMOVE="ALL"' />
+      <Custom Action="QuitBeforeRemoving" Before="InstallValidate" Condition='REMOVE="ALL"' />
       <Custom Action="RemoveDataAsk" After="InstallFinalize"
               Condition='REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE AND NOT REMOVEDATA="1" AND UILevel&gt;=3' />
       <Custom Action="RemoveDataYes" After="RemoveDataAsk"

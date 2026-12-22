@@ -56,8 +56,9 @@ try {
     $voice.Dispose()
 } catch { $sound = '' }
 & $python "$PSScriptRoot\check_msi.py" $app speech $sound
-Check ($LASTEXITCODE -eq 0) 'speech'
+$speech = $LASTEXITCODE
+if ($speech -ne 3) { Check ($speech -eq 0) 'speech' }
 
 Check ((Test-Files).code -eq 0) 'running it changed none of its files'
 Remove-Item -LiteralPath $T -Recurse -Force -ErrorAction SilentlyContinue
-'ALL CHECKS PASSED'
+if ($speech -eq 3) { 'CHECKS PASSED, EXCEPT SPEECH: NOT TRIED' } else { 'ALL CHECKS PASSED' }

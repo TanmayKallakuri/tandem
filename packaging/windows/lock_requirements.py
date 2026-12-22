@@ -16,6 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+BUILD_TOOLS = ["build", "setuptools>=69"]  # what makes tandem's own wheel
 
 
 def resolve(wanted: list[str]) -> dict[str, str]:
@@ -41,12 +42,13 @@ def resolve(wanted: list[str]) -> dict[str, str]:
 def main() -> None:
     project = tomllib.loads((HERE.parents[1] / "pyproject.toml").read_text("utf-8"))["project"]
     needed, gpu = project["dependencies"], project["optional-dependencies"]["gpu"]
-    with ThreadPoolExecutor() as both:
-        base, everything = both.map(resolve, (needed, needed + gpu))
+    with ThreadPoolExecutor() as several:
+        base, everything, tools = several.map(resolve, (needed, needed + gpu, BUILD_TOOLS))
     if any(everything.get(name) != line for name, line in base.items()):
         raise SystemExit("The graphics card files need other versions of the rest.")
     extra = {name: line for name, line in everything.items() if name not in base}
-    for file, lines in (("requirements.txt", base), ("requirements-gpu.txt", extra)):
+    for file, lines in (("requirements.txt", base), ("requirements-gpu.txt", extra),
+                        ("requirements-build.txt", tools)):
         (HERE / file).write_text("\n".join(lines[n] for n in sorted(lines)) + "\n", "ascii")
         print(f"{file}: {len(lines)} packages")
 

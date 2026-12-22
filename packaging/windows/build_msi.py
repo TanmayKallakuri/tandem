@@ -22,6 +22,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import tomllib
 import urllib.request
 import zipfile
@@ -72,7 +73,8 @@ SHIBOKEN_KEPT = ("__init__.py", "_config.py", "_git_shiboken_module_version.py",
 VC_RUNTIME = ("msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll", "vcomp140.dll")  # vcomp: dxcam
 # Licence texts for what arrives without one, kept in packaging/windows/licences.
 TEXTS_FOR = {
-    "ctranslate2": ("ctranslate2.txt", "intel-openmp.txt", "intel-mkl.txt"),
+    "ctranslate2": ("ctranslate2.txt", "ctranslate2-third-party.txt", "intel-openmp.txt",
+                    "intel-mkl.txt"),
     "tokenizers": ("tokenizers.txt",),
     "sounddevice": ("portaudio.txt",),
     "webrtcvad-wheels": ("webrtc.txt",),
@@ -289,7 +291,12 @@ def build_msi(source: Path, stage: Path, icon: Path, work: Path, version: str) -
 def unpack(msi: Path, to: Path) -> Path:
     """What the .msi would put on a PC, without installing it. Returns tandem's folder."""
     log = to.parent / "unpack.log"
-    done = subprocess.run(f'msiexec.exe /a "{msi}" /qn TARGETDIR="{to}" /l*v "{log}"', check=False)
+    for _ in range(60):
+        done = subprocess.run(f'msiexec.exe /a "{msi}" /qn TARGETDIR="{to}" /l*v "{log}"',
+                              check=False)
+        if done.returncode != 1618:  # Windows does one installation at a time
+            break
+        time.sleep(5)
     found = list(to.rglob("tandem.exe"))
     if done.returncode or len(found) != 1:
         said = log.read_text("utf-16", errors="replace") if log.is_file() else ""
