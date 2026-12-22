@@ -1,0 +1,84 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- tandem for one person: no administrator, no pages to click through. Built by build_msi.py. -->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="tandem" Manufacturer="Tanmay Kallakuri" Version="$(var.Version)"
+           UpgradeCode="$(var.UpgradeCode)" Scope="perUser" InstallerVersion="500"
+           Compressed="yes">
+    <SummaryInformation Description="tandem (not code-signed)" />
+    <!-- Rebuilt packages of one version replace each other too. -->
+    <MajorUpgrade AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="A newer version of tandem is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Icon Id="tandem.ico" SourceFile="$(var.Icon)" />
+    <Property Id="ARPPRODUCTICON" Value="tandem.ico" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+    <Property Id="ARPCOMMENTS" Value="Independent project. Not code-signed." />
+    <!-- tandem.exe closes tandem itself; Windows' own "files in use" page is not wanted. -->
+    <Property Id="MSIRESTARTMANAGERCONTROL" Value="Disable" />
+    <!-- msiexec /x ... REMOVEDATA=1 also deletes settings, logs, sign-in and the saved key. -->
+    <Property Id="REMOVEDATA" Secure="yes" />
+
+    <Launch Condition='Installed OR NOT %PROCESSOR_ARCHITECTURE~="ARM64"'
+            Message="This computer has an ARM processor. tandem needs one from Intel or AMD." />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="UserPrograms" Name="Programs">
+        <!-- Not "tandem": the zip version lives there. -->
+        <Directory Id="INSTALLFOLDER" Name="tandem-app" />
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder" />
+
+    <Feature Id="Main" Title="tandem">
+      <Files Directory="INSTALLFOLDER" Include="$(var.Stage)\**" />
+
+      <Component Id="StartMenu" Directory="ProgramMenuFolder" Guid="*">
+        <Shortcut Id="TandemShortcut" Name="tandem" Target="[INSTALLFOLDER]tandem.exe"
+                  WorkingDirectory="INSTALLFOLDER" Icon="tandem.ico"
+                  Description="Tell tandem what you want done on your desktop" />
+        <RegistryValue Root="HKCU" Key="Software\tandem-app" Name="installed" Type="integer"
+                       Value="1" KeyPath="yes" />
+      </Component>
+
+      <!-- comtypes writes code here while tandem runs; it goes when tandem goes. -->
+      <Component Id="GeneratedCache" Directory="INSTALLFOLDER" Guid="*"
+                 Subdirectory="runtime\Lib\site-packages\comtypes\gen\__pycache__">
+        <RemoveFile Id="GenPyc" Name="*.pyc" On="uninstall" />
+        <RemoveFolder Id="GenPycDir" On="uninstall" />
+        <RegistryValue Root="HKCU" Key="Software\tandem-app" Name="cache" Type="integer"
+                       Value="1" KeyPath="yes" />
+      </Component>
+      <Component Id="Generated" Directory="INSTALLFOLDER" Guid="*"
+                 Subdirectory="runtime\Lib\site-packages\comtypes\gen">
+        <RemoveFile Id="GenPy" Name="*.py" On="uninstall" />
+        <RemoveFolder Id="GenDir" On="uninstall" />
+        <RegistryValue Root="HKCU" Key="Software\tandem-app" Name="generated" Type="integer"
+                       Value="1" KeyPath="yes" />
+      </Component>
+    </Feature>
+
+    <!-- A copy of tandem.exe kept inside the package: it works while the files are changing. -->
+    <Binary Id="Helper" SourceFile="$(var.Stage)\tandem.exe" />
+    <!-- "[INSTALLFOLDER]." because a backslash right before the quote would escape it. -->
+    <CustomAction Id="QuitTandem" BinaryRef="Helper" ExeCommand='--quit "[INSTALLFOLDER]."'
+                  Execute="immediate" Return="ignore" />
+    <CustomAction Id="RemoveDataAsk" BinaryRef="Helper" ExeCommand="--remove-data ask"
+                  Execute="immediate" Return="ignore" />
+    <CustomAction Id="RemoveDataYes" BinaryRef="Helper" ExeCommand="--remove-data yes"
+                  Execute="immediate" Return="ignore" />
+    <CustomAction Id="StartTandem" Directory="INSTALLFOLDER"
+                  ExeCommand='"[INSTALLFOLDER]tandem.exe"' Return="asyncNoWait" />
+
+    <InstallExecuteSequence>
+      <Custom Action="QuitTandem" Before="InstallValidate" />
+      <Custom Action="RemoveDataAsk" After="InstallFinalize"
+              Condition='REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE AND NOT REMOVEDATA="1" AND UILevel&gt;=3' />
+      <Custom Action="RemoveDataYes" After="RemoveDataAsk"
+              Condition='REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE AND REMOVEDATA="1"' />
+      <!-- Not after a silent install, and not while removing. -->
+      <Custom Action="StartTandem" After="RemoveDataYes"
+              Condition='NOT REMOVE="ALL" AND UILevel&gt;=3' />
+    </InstallExecuteSequence>
+  </Package>
+</Wix>

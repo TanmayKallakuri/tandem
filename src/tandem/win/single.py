@@ -16,7 +16,8 @@ from ctypes import wintypes
 log = logging.getLogger(__name__)
 
 SETUP, HELLO = "setup", "hello"  # what a second start can ask for
-_REQUESTS = (SETUP, HELLO)
+QUIT = "quit"  # asked by the installer, before it replaces or removes tandem
+_REQUESTS = (SETUP, HELLO, QUIT)
 _NAME = "tandem-tray"
 _EVENT_MODIFY_STATE = 0x0002
 _ERROR_ACCESS_DENIED = 5

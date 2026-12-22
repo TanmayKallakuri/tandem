@@ -55,7 +55,7 @@ from .watchdog import InputWatchdog, hotkey_free
 from .win import clipboard, integrity
 from .win.credentials import load_api_key
 from .win.cursor import SystemCursorHider, reset_system_cursors
-from .win.single import HELLO, SETUP, TrayServer, ask_running
+from .win.single import HELLO, QUIT, SETUP, TrayServer, ask_running
 
 log = logging.getLogger(__name__)
 
@@ -324,7 +324,11 @@ class App:
 
     def on_second_start(self, request: str) -> None:
         """Somebody started tandem while this one was already in the tray."""
-        if request == SETUP:
+        if request == QUIT:
+            qt = QApplication.instance()
+            if isinstance(qt, QApplication) and not self._closing:
+                self.loop.create_task(self._quit(qt))
+        elif request == SETUP:
             self.open_setup()
         elif self.tray is not None and not self._closing:
             self.tray.showMessage("tandem is already running",

@@ -74,12 +74,16 @@ def check_locked(project: dict, base: str, gpu: str) -> None:
                 raise SystemExit(f"{need} is not locked: run lock_requirements.py and commit")
 
 
+def private_words(path: Path = PRIVATE_WORDS) -> dict[str, str]:
+    if not path.is_file():
+        raise SystemExit(f"{path.name} is missing: list what must never be published")
+    words = filter(None, path.read_text("utf-8").splitlines())
+    return {f"private word {n}": word for n, word in enumerate(words, 1)}
+
+
 def scan(data: bytes) -> list[str]:
-    if not PRIVATE_WORDS.is_file():
-        raise SystemExit(f"{PRIVATE_WORDS.name} is missing: list what must never be published")
     patterns = {
-        **{f"private word {n}": word for n, word in
-           enumerate(filter(None, PRIVATE_WORDS.read_text("utf-8").splitlines()), 1)},
+        **private_words(),
         "user name": re.escape(getpass.getuser()),
         "home path": r"[a-z]:[\\/]+users[\\/]",
         "API key": r"sk-ant-[a-z0-9_\-]{8,}",

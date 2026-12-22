@@ -471,6 +471,20 @@ def test_a_second_start_opens_setup_or_says_hello(rig, monkeypatch):
     assert opened == [1] and "Ctrl+Alt+Space" in rig.app.tray.said[0]
 
 
+async def test_the_installer_can_ask_tandem_to_quit(rig, monkeypatch):
+    left = []
+
+    async def leave(app):
+        left.append(app)
+
+    qt = app_mod.QApplication.instance() or app_mod.QApplication([])
+    rig.app.loop = asyncio.get_running_loop()
+    monkeypatch.setattr(rig.app, "_quit", leave)
+    rig.app.on_second_start("quit")
+    await asyncio.sleep(0)
+    assert left == [qt]
+
+
 @pytest.mark.parametrize("accepted", [True, False])
 async def test_restarting_as_administrator_lets_the_new_one_in(rig, monkeypatch, accepted):
     did = []
