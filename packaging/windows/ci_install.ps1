@@ -101,7 +101,7 @@ function Assert-SetupWindow($name, $why) {
 # ------------------------------------------------------------------ install (the lower version)
 Invoke-Msi 'install-old' '/i', "`"$OldMsi`"", '/passive'
 Assert-SetupWindow '1-after-install' 'installing'
-$entry = @@(Get-Entry)
+$entry = @(Get-Entry)
 Check ($entry.Count -eq 1 -and $entry[0].Publisher -eq 'Tanmay Kallakuri' -and $entry[0].DisplayVersion -eq '0.0.9' -and $entry[0].DisplayIcon) 'listed in Installed apps with name, version, publisher and icon'
 Check (Test-Path -LiteralPath $menu) 'Start menu entry'
 $running = Get-Tandem
@@ -124,7 +124,7 @@ Set-PersonalFiles
 $before = (Get-Tandem).Id
 Invoke-Msi 'upgrade' '/i', "`"$Msi`"", '/passive'
 Check (-not (Get-Process -Id $before -ErrorAction SilentlyContinue)) 'the running tandem was closed first'
-$entry = @@(Get-Entry)
+$entry = @(Get-Entry)
 Check ($entry.Count -eq 1 -and $entry[0].DisplayVersion -ne '0.0.9') 'the upgrade replaced the old version'
 Check (Test-PersonalFiles) 'the upgrade kept settings, sign-in and key'
 Assert-SetupWindow '3-after-upgrade' 'an upgrade before setup was finished'
