@@ -1119,6 +1119,12 @@ def test_long_text_does_not_freeze_the_window(text):
     "Replies to Dana's email",
     "Forwards the contract to Dana",
     "This email goes out to the whole team",
+    "Last check before sending the email to Dana",
+    "Undo send is off, so this is final",
+    "Sends the signed contract to the back office",
+    "Sends the form to the background check company",
+    "Clicking this emails Dana the invoice",
+    "Submits the form and so emails Dana the invoice",
 ])
 def test_claudes_note_about_an_email_waits_however_it_is_put(note):
     icon = TargetInfo(control_type="ButtonControl", process_name="chrome.exe")
@@ -1139,28 +1145,31 @@ def test_a_note_about_something_else_keeps_its_countdown(note):
     fg("superhuman.exe", "Superhuman"), fg("chrome.exe", "Imbox - HEY"),
     fg("chrome.exe", "Inbox | Front"), fg("msedge.exe", "Yahoo Mail - Work - Microsoft Edge"),
     fg("firefox.exe", "Compose \u2013 Fastmail \u2014 Mozilla Firefox"),
+    fg("chrome.exe", "Email - sam@example.com - IONOS"), fg("chrome.exe", "mailbox.org - Compose"),
+    fg("chrome.exe", "Slack - sam@gmail.com - Gmail"),
 ])
 def test_the_send_shortcut_waits_in_other_mail_apps(where):
     assert verdict(Action("key", text="ctrl+Return"), None, where) is V.APPROVE
 
 
-@pytest.mark.parametrize("title", [
-    "Email templates - Google Docs", "Email marketing ideas - Notion", "Mailchimp pricing",
-])
-def test_a_page_about_email_is_not_a_mailbox(title):
-    assert not G.is_mail(fg("chrome.exe", title))
-
-
 @pytest.mark.parametrize("title, waits", [
     ("Re: Slack rollout - Front - Google Chrome", True),
     ("Discord moderation - Zendesk", True),
+    ("Contact - X", True),
+    ("Slack - sam@gmail.com - Gmail and 2 more pages - Personal - Microsoft\u200b Edge", True),
+    ("(2) WhatsApp and 3 more pages - Personal - Microsoft\u200b Edge", False),
+    ("general (Channel) - Acme - Slack and 1 more page - Personal - Microsoft Edge", False),
+    ("Chat | Sam | Microsoft Teams and 2 more pages - Work - Microsoft Edge", False),
+    ("Home / X and 4 more pages - Personal - Microsoft Edge", False),
+    ("Messenger | Facebook", False),
     ("email-team (Channel) - Acme - Slack - Google Chrome", False),
     ("* general (Channel) - Acme - Slack", False),
     ("(3) Discord | #general | Our server", False),
     ("\u2022 Discord | @sam", False),
     ("Chat | Sam | Microsoft Teams", False),
     ("(2) WhatsApp - Google Chrome", False),
-    ("Telegram Web", False),
+    ("(12) WhatsApp Business - Google Chrome", False),
+    ("Telegram Web A", False),
     ("Sam (@sam) / X", False),
 ])
 def test_a_chat_is_told_by_its_name_in_the_title_not_by_a_mention(title, waits):

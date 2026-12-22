@@ -51,16 +51,17 @@ _SENDS = re.compile(
 _SENDS_NOTHING = re.compile(
     r"\b(?:(?:don ?t|do not|undo|cancel|stop) send(?:ing)?|send (?:to (?:back|bottom|background)"
     r"|backwards?|options|receive|feedback)|(?:more )?send options)\b|^send to$")
-# Claude's own words for a step are a sentence. "You can't undo sending it" is about sending all
-# the same, so these are only taken out of it.
+# Claude's own words for a step are a sentence: "You can't undo sending it" is about sending all
+# the same. So only what surely says that nothing is sent is taken out of it.
 _NOT_SENT = re.compile(
-    r"\b(?:don ?t|do not|undo|cancel|stop|without|before|instead of) send(?:ing)?\b"
-    r"|\bsend(?:s|ing)? (?:\w+ ){0,4}to (?:the |your )?"
-    r"(?:printer|trash|bin|recycle bin|back|bottom|background)\b")
-# How else it puts sending an email.
+    r"\b(?:without|don ?t|doesn ?t|do not|does not) send(?:ing)?\b"
+    r"|\bsend(?:s|ing)? (?:\w+ ){0,4}to (?:the |your )?(?:printer|trash|bin|recycle bin)$")
+# How else it puts sending an email. The noun is no reason to wait: "Deletes 3 emails".
 _EMAILS = re.compile(
     r"^e ?mails? (?!(?:are|is|will|from|that|you)\b)|\be ?mailing\b"
+    r"|\b(?:this|it|that|which|will|then|and) e ?mails? (?!(?:from|to)\b)"
     r"|\be ?mails (?:the|this|it|them|him|her|your|an?|everyone)\b")
+_EMAILS_SOMEONE = re.compile(r"\b[Ee]-?mails (?=[A-Z])")  # "...and so emails Dana the invoice"
 _MAILS_ON = re.compile(  # said in a mail app
     r"^(?:reply|forward) |\b(?:repl(?:ies|ying) (?:to|all)|forward(?:s|ing)|go(?:es)? out)\b")
 
@@ -337,10 +338,21 @@ def _shown(name: str, because: str = "") -> str:
     return short if because in _squash(short) else f"{line[:60]} … {because} …"
 
 
-def _any_of(titles: Iterable[str], pattern: str) -> re.Pattern[str]:
-    """``pattern`` with its {} standing for any of these; without any, it matches nothing."""
-    names = [re.escape(t.strip(" /").lower()) for t in titles if t.strip(" /")]
-    return re.compile(pattern.replace("{}", "|".join(names)) if names else r"(?!)")
+def _any_of(names: Iterable[str]) -> str:
+    """A pattern for any of these names; without any, it matches nothing."""
+    return "|".join(re.escape(n.strip()) for n in names if n.strip()) or r"(?!)"
+
+
+def _chat_title(names: Iterable[str]) -> re.Pattern[str]:
+    """A chat's name where a page's title has it: "general - Acme - Slack", "(2) WhatsApp",
+    "Home / X", and Edge's "Messenger and 2 more pages". Not "Re: Slack rollout"."""
+    names = [n.lower() for n in names]
+    after_slash = _any_of(n for n in names if n.strip().startswith("/"))
+    others = _any_of(n for n in names if not n.strip().startswith("/"))
+    between = r"\s[-\u2013\u2014|/]\s"
+    return re.compile(
+        rf"(?:(?:^|{between})\W*(?:\d+\+?\)\s*)?(?:{others})|\s(?:{after_slash}))"
+        rf"(?: business| web\b[^-|]*?)?(?: and \d+ more pages?)?(?=\s*$|{between})")
 
 
 class Guardian:
@@ -350,12 +362,11 @@ class Guardian:
         self._messaging_procs = frozenset(p.lower() for p in cfg.messaging_processes)
         self._messaging_titles = tuple(t.lower() for t in cfg.messaging_titles if t)
         self._mail_procs = frozenset(p.lower() for p in cfg.mail_processes)
-        self._mail_title_re = _any_of(cfg.mail_titles, r"(?<!\w)(?:{})(?!\w)")
-        # "general - Acme - Slack", "(2) WhatsApp", "Home / X", but not "Re: Slack rollout"
-        between = r"\s[-\u2013\u2014|/]\s"
-        self._chat_title_re = _any_of(
-            cfg.messaging_titles,
-            rf"(?:^|{between})\W*(?:\d+\+?\)\s*)?(?:{{}})(?: web\b[^-|]*)?(?=\s*$|{between})")
+        self._mail_titles = tuple(t.lower() for t in cfg.mail_titles if t)
+        # "Gmail" or "Acme Mail", but not a channel called "email-team"
+        self._mailbox_re = re.compile(
+            rf"(?<!\w)(?!e-?mail)\w*(?:{_any_of(self._mail_titles)})(?!\w)")
+        self._chat_title_re = _chat_title(cfg.messaging_titles)
         self._review_re = _compile_words(cfg.review_words)
         self._approve_re = _compile_words(cfg.approve_words)
 
@@ -373,14 +384,17 @@ class Guardian:
         app = foreground.process_name.lower()
         title = foreground.window_title.lower() or foreground.name.lower()
         return app in self._mail_procs or (
-            app in _BROWSERS and bool(self._mail_title_re.search(title)))
+            app in _BROWSERS and any(t in title for t in self._mail_titles)
+            and not self._is_chat(foreground))
 
     def _is_chat(self, place: TargetInfo) -> bool:
         """Surely a chat, and not an email about one."""
         app = place.process_name.lower()
         title = place.window_title.lower() or place.name.lower()
-        chat = app in self._messaging_procs or bool(self._chat_title_re.search(title))
-        return chat and not self.is_mail(place)
+        if app in self._mail_procs:
+            return False
+        return app in self._messaging_procs or bool(
+            self._chat_title_re.search(title) and not self._mailbox_re.search(title))
 
     @staticmethod
     def _place(target: TargetInfo | None, foreground: TargetInfo) -> TargetInfo | None:
@@ -521,8 +535,9 @@ class Guardian:
                 or (tname and self._approve_re.search(tname))):
             return Review(Verdict.APPROVE, action.review)
         said, place = _NOT_SENT.sub(" ", hay), self._place(target, foreground)
-        sends = _SENDS.search(said) or _EMAILS.search(said) or (
-            place is not None and self.is_mail(place) and _MAILS_ON.search(said))
+        sends = (_SENDS.search(said) or _EMAILS.search(said)
+                 or _EMAILS_SOMEONE.search(action.review)
+                 or (place is not None and self.is_mail(place) and _MAILS_ON.search(said)))
         if sends and self._waits_to_send(target, foreground):
             return Review(Verdict.APPROVE, action.review, mail=True)
         return Review(Verdict.REVIEW, action.review)
