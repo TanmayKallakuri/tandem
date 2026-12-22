@@ -79,6 +79,17 @@ BUSY = "Claude is working on something. Finish or stop it, then save again."
 VOCAB_MAX_NAMES = 30
 VOCAB_MAX_CHARS = 600
 VOCAB_LEAD = "Words you may hear: Hey Claude, Notepad, Outlook, File Explorer."
+# What the pill says for the voice session's notices.
+VOICE_NOTICES = {
+    "wake": "Listening…",
+    "loading": "Still starting up. Say that again in a moment.",
+    "behind": "This PC fell behind and missed something. Say it again.",
+}
+VOICE_NOTICES["behind_wake"] = VOICE_NOTICES["behind"]
+# Talk nearby sets these off too, so they don't keep popping up. Loading takes minutes on a
+# first start (the model downloads); "behind" comes at once if it was surely meant for us.
+LOADING_EVERY_S = 60.0
+BEHIND_EVERY_S = 300.0
 
 
 def tray_icon() -> QIcon:
@@ -133,6 +144,7 @@ class App:
         self._voice_state = "off"
         self._awake_until = 0.0  # follow-ups without "Hey Claude" until then
         self._listening_token = 0  # bumping it cancels a pending "Listening" fade
+        self._notice_shown: dict[str, float] = {}  # time.monotonic(), by kind of notice
         self._submit_lock = asyncio.Lock()  # one new request is handled at a time
         self._local_running = False  # the fast lane is driving input: Stop/takeover apply
         self._interrupts = 0  # bumped by every Stop/takeover, to abandon a pending request
@@ -835,6 +847,7 @@ class App:
                 on_utterance=self._marshal(self.on_utterance),
                 on_speech_start=self._marshal(self.on_speech_start),
                 on_state=self._marshal(self.on_voice_state),
+                on_notice=self._marshal(self.on_voice_notice),
             )
         self.voice.start()
         self.event_log({"event": "voice", "on": True})
@@ -876,7 +889,7 @@ class App:
         """Pop the pill up as "Listening" (woken, or speaking in the follow-up window) and
         let it fade if nothing follows."""
         if self.running:
-            self.surface.narrate("Listening…")
+            self.surface.narrate(text or "Listening…")
             return
         with contextlib.suppress(ValueError):
             self.qt_surface.set_monitor(self.screen.select_monitor(self.cfg.monitor))
@@ -897,6 +910,19 @@ class App:
             self.surface.narrate("Listening…")
         elif self.voice is not None and self._awake:
             self._show_listening("Listening…")
+
+    def on_voice_notice(self, kind: str) -> None:
+        if self._closing:
+            return
+        now = time.monotonic()
+        every = {"loading": LOADING_EVERY_S, "behind": BEHIND_EVERY_S}.get(kind, 0.0)
+        if kind == "behind" and self._awake:
+            every = 0.0  # in a follow-up: they are talking to us
+        shown = "behind" if kind == "behind_wake" else kind
+        if now - self._notice_shown.get(shown, float("-inf")) < every:
+            return
+        self._notice_shown[shown] = now
+        self._show_listening(VOICE_NOTICES[kind])
 
     def _may_answer_review(self, text: str, started_at: float | None, *, yes: bool) -> bool:
         """Whether a spoken yes/no may answer the pending review: not if the review went

@@ -5,7 +5,12 @@ import numpy as np
 import pytest
 
 from tandem.voice.config import VoiceConfig
-from tandem.voice.session import VoiceSession
+from tandem.voice.session import (
+    MAX_DELIVERY_AGE_S,
+    MAX_UTTERANCE_AGE_S,
+    VoiceSession,
+    _Captured,
+)
 from tandem.voice.tts import Speaker, is_echo
 from tandem.voice.vad import FRAME_SAMPLES
 
@@ -492,3 +497,112 @@ def test_speech_while_loading_is_dropped_without_waiting_for_the_model():
     h.stt.ready = False
     h.s._handle_utterance(np.zeros(16000, dtype=np.float32))
     assert h.utts == [] and h.stt.calls == 0
+
+
+class EarlyTranscriber(FakeTranscriber):
+    device = "cpu"
+
+    def __init__(self, texts=(), early=""):
+        super().__init__(texts)
+        self.early, self.looks = early, 0
+
+    def peek(self, audio):
+        self.looks += 1
+        return self.early
+
+
+def cpu_harness(early="", texts=()):
+    from tandem.voice.vad import Segmenter
+
+    h = Harness()
+    h.notices = []
+    h.stt = EarlyTranscriber(texts, early)
+    h.s._transcriber = h.stt
+    h.s._on_notice = h.notices.append
+    h.s._running = True
+    h.s._seg = Segmenter(is_speech=is_speech)
+    return h
+
+
+def speak_frames(h, n):
+    for _ in range(n):
+        h.s._process_frame(frame(3000))
+
+
+@pytest.mark.parametrize(("early", "notices"), [("Hey Claude, open", ["wake"]),
+                                                ("and then we sanded it", [])])
+def test_one_early_look_while_still_speaking_and_it_never_delivers(early, notices):
+    h = cpu_harness(early)
+    speak_frames(h, 60)
+    assert h.s._stt_q.qsize() == 1
+    h.s._handle_early(h.s._stt_q.get_nowait())
+    speak_frames(h, 60)
+    assert h.s._stt_q.empty() and h.stt.looks == 1
+    assert h.notices == notices and h.utts == []
+
+
+def test_early_look_is_skipped_once_the_sentence_is_over():
+    h = cpu_harness("Hey Claude")
+    speak_frames(h, 60)
+    early = h.s._stt_q.get_nowait()
+    for _ in range(25):
+        h.s._process_frame(frame(0))
+    h.s._handle_early(early)
+    assert h.stt.looks == 0 and h.notices == []
+
+
+def test_no_early_look_on_a_gpu():
+    h = cpu_harness("Hey Claude")
+    h.stt.device = "cuda"
+    speak_frames(h, 80)
+    assert h.s._stt_q.empty()
+
+
+def test_a_sentence_seen_to_be_for_claude_is_not_dropped_as_old():
+    h = cpu_harness("Hey Claude, open", ["Hey Claude, open Notepad."])
+    speak_frames(h, 60)
+    h.s._handle_early(h.s._stt_q.get_nowait())
+    for _ in range(25):
+        h.s._process_frame(frame(0))
+    h.now += MAX_UTTERANCE_AGE_S + 1
+    h.drain_stt()
+    assert h.utts == ["Hey Claude, open Notepad."]
+
+
+def test_dropped_speech_says_so():
+    h = cpu_harness(texts=["open notepad"])
+    h.now = MAX_UTTERANCE_AGE_S + 1
+    h.s._handle_utterance(_Captured(np.zeros(16000, dtype=np.float32), 0.0, 0, 0.0, 1))
+    assert h.utts == [] and h.notices == ["behind"]
+    h.stt.ready = False
+    speak_frames(h, 10)
+    assert h.notices[-1] == "loading"
+
+
+def test_losing_a_sentence_seen_to_be_for_claude_says_so_as_such():
+    h = cpu_harness(texts=["open notepad"])
+    h.s._woken = 3
+    h.now = MAX_DELIVERY_AGE_S + 1
+    h.s._handle_utterance(_Captured(np.zeros(16000, dtype=np.float32), 0.0, 0, 0.0, 3))
+    assert h.utts == [] and h.notices == ["behind_wake"]
+
+
+def captured(seconds, number):
+    audio = np.zeros(int(seconds * 16000), dtype=np.float32)
+    return _Captured(audio, 0.0, 0, 0.0, number)
+
+
+def test_behind_a_short_one_goes_first_and_the_oldest_long_talk_is_given_up():
+    h = cpu_harness()
+    h.s._pending = 4
+    waiting = [captured(6, 1), captured(6, 2), captured(6, 3), captured(1.2, 4)]
+    assert h.s._take_next(waiting).number == 4
+    assert [i.number for i in waiting] == [2, 3]
+    assert h.s._pending == 3 and h.notices == ["behind"]
+
+
+def test_on_a_gpu_sentences_stay_in_turn():
+    h = cpu_harness()
+    h.stt.device = "cuda"
+    waiting = [captured(6, 1), captured(6, 2), captured(6, 3), captured(1.2, 4)]
+    assert [h.s._take_next(waiting).number for _ in range(4)] == [1, 2, 3, 4]

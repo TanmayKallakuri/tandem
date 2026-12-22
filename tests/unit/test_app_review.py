@@ -659,3 +659,24 @@ def test_no_task_starts_once_quitting():
     app._closing = True
     app.start_task("open Spotify")  # would fail on this bare app if it got any further
     assert app.task is None
+
+
+def test_voice_notices_do_not_keep_popping_up(monkeypatch):
+    app = make_app()
+    app._notice_shown = {}
+    shown, now = [], [1000.0]
+    app._show_listening = lambda text="": shown.append(text)
+    monkeypatch.setattr(app_mod.time, "monotonic", lambda: now[0])
+
+    def notice(kind, after=0.0):
+        now[0] += after
+        before = len(shown)
+        app.on_voice_notice(kind)
+        return len(shown) > before
+
+    assert notice("loading") and not notice("loading", 3)  # start, then the same one dropped
+    assert not notice("loading", 50) and notice("loading", 10)
+    assert notice("behind") and not notice("behind", 200) and notice("behind", 101)
+    assert notice("behind_wake", 1) and notice("wake") and notice("wake")
+    app._awake_until = now[0] + 30
+    assert notice("behind", 1)

@@ -69,6 +69,13 @@ class Segmenter:
     def in_speech(self) -> bool:
         return self._active
 
+    def so_far(self, min_ms: int) -> np.ndarray | None:
+        """The sentence in progress once it is ``min_ms`` long and they are still talking
+        (no pause yet), else None."""
+        if not self._active or self._silence or len(self._frames) * FRAME_MS < min_ms:
+            return None
+        return np.concatenate(self._frames).astype(np.float32) / 32768.0
+
     def reset(self) -> None:
         self._preroll.clear()
         self._frames = []
