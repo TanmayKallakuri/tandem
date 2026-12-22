@@ -69,7 +69,7 @@ SHIBOKEN_KEPT = ("__init__.py", "_config.py", "_git_shiboken_module_version.py",
                  "Shiboken.pyd", "shiboken6.abi3.dll")
 # Microsoft's Visual C++ runtime, for PCs that don't have it. The wheel of PySide6 ships these;
 # vcruntime140*.dll already comes with Python.
-VC_RUNTIME = ("msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll")
+VC_RUNTIME = ("msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll", "vcomp140.dll")  # vcomp: dxcam
 # Licence texts for what arrives without one, kept in packaging/windows/licences.
 TEXTS_FOR = {
     "ctranslate2": ("ctranslate2.txt", "intel-openmp.txt", "intel-mkl.txt"),
@@ -155,6 +155,7 @@ def prune(runtime: Path) -> None:
             path.unlink()
     portaudio = site / "_sounddevice_data" / "portaudio-binaries"
     keep_only(portaudio, ("README.md", "libportaudio64bit.dll"))
+    (site / "uiautomation" / "bin" / "UIAutomationClient_VC140_X86.dll").unlink()  # 32-bit
     # For NVIDIA cards only; the optional NVIDIA files bring their own.
     (site / "ctranslate2" / "cudnn64_9.dll").unlink()
 

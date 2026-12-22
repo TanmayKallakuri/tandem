@@ -19,7 +19,7 @@ ant (folder ant)
   Anthropic's command line tool, unchanged, used to sign in. Apache-2.0 and MIT, with the code
   inside it listed in ant-third-party.txt.
 
-Microsoft Visual C++ runtime (runtime\msvcp140*.dll, vcruntime140*.dll, and a copy in numpy.libs)
+Microsoft Visual C++ runtime (runtime\msvcp140*.dll, vcruntime140*.dll, vcomp140.dll, and a copy in numpy.libs)
   (c) Microsoft Corporation. Redistributable files, distributed unchanged under Microsoft's terms
   for Visual C++ redistributables.
 
