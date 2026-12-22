@@ -29,3 +29,5 @@ shots/
 .coverage
 htmlcov/
 .claude/
+# what must never be in the package; only on the machine that builds it
+packaging/windows/private-words.txt
