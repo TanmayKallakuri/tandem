@@ -21,17 +21,6 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from claude_agent_sdk import (
-    AssistantMessage,
-    ClaudeAgentOptions,
-    ClaudeSDKClient,
-    ResultMessage,
-    StreamEvent,
-    TextBlock,
-    create_sdk_mcp_server,
-    tool,
-)
-
 from . import actions as act
 from . import cli_files
 from .config import Config, data_dir, preferences_path
@@ -58,6 +47,24 @@ from .guardian import types_text
 from .inputs import parse_combo
 from .prompt import build_system_prompt
 from .win import integrity
+
+try:
+    from claude_agent_sdk import (
+        AssistantMessage,
+        ClaudeAgentOptions,
+        ClaudeSDKClient,
+        ResultMessage,
+        StreamEvent,
+        TextBlock,
+        create_sdk_mcp_server,
+        tool,
+    )
+
+    HAS_SDK = True
+except ModuleNotFoundError as exc:
+    if exc.name != "claude_agent_sdk":
+        raise
+    HAS_SDK = False  # an API key doesn't need it; see connect()
 
 log = logging.getLogger(__name__)
 
@@ -695,6 +702,9 @@ class Brain:
                 await self._close_unlocked()  # new day or edited preferences
                 self._s = _Session()
             if self._client is None:
+                if not HAS_SDK:
+                    raise RuntimeError('This tandem was installed without Claude Code support. '
+                                       'Install "tandem[cli]", or use an API key in Setup.')
                 client = ClaudeSDKClient(options=self._options())
                 await client.connect()
                 self._client = client
