@@ -20,7 +20,7 @@ from PySide6.QtGui import QKeyEvent
 from PySide6.QtWidgets import QApplication
 
 from tandem.config import Config
-from tandem.login import LoginResult
+from tandem.login import LoginResult, LogoutResult
 from tandem.onboarding import Hearing, KeyCheck, Mic, PlanState, PlanStatus
 from tandem.ui import setup_window as sw
 from tandem.ui.setup_window import APPROVALS, CLAUDE, DONE, TRY, VOICE, WELCOME
@@ -77,8 +77,11 @@ class BrowserLogin:
         return self.pc.login_ends
 
     def cancel(self):
-        self.pc.login_ends = LoginResult.CANCELLED
+        too_late = self.pc.logged_in
+        if not too_late:
+            self.pc.login_ends = LoginResult.CANCELLED
         self.ended.set()
+        return too_late
 
 
 class PC:
@@ -88,11 +91,12 @@ class PC:
 
     def __init__(self, *, plan=READY, stored=False, check=KeyCheck.OK, stores=True, apply="",
                  finishes=True, env=False, logged_in=False, login_ends=LoginResult.OK,
-                 login_works=KeyCheck.OK, logs_out=True):
+                 login_works=KeyCheck.OK, logs_out=LogoutResult.DONE):
         self.env = env
         self.logged_in, self.login_ends = logged_in, login_ends
         self.login_works, self.logs_out = login_works, logs_out
-        self.logins = []
+        self.logins, self.may_log_out = [], threading.Event()
+        self.may_log_out.set()
         self.plan, self.stored, self.check = plan, stored, check
         self.stores, self.apply, self.finishes = stores, apply, finishes
         self.saved_keys, self.applied, self.ran, self.opened = [], [], [], []
@@ -129,7 +133,8 @@ class PC:
         return self.login_works
 
     def log_out(self):
-        self.logged_in = self.logged_in and not self.logs_out
+        self.logged_in = self.logged_in and self.logs_out is LogoutResult.STILL_THERE
+        self.may_log_out.wait(10)
         return self.logs_out
 
     def mark_done(self):
@@ -295,19 +300,90 @@ async def test_every_login_result_has_words():
     assert set(sw.LOGIN_PROBLEMS) == set(LoginResult) - {LoginResult.OK}
 
 
-@pytest.mark.parametrize("works", [True, False])
-async def test_logging_out(works):
-    pc = PC(logged_in=True, logs_out=works)
+@pytest.mark.parametrize(("how", "says"), [
+    (LogoutResult.DONE, "never sees"), (LogoutResult.ONLY_HERE, "couldn't be told"),
+    (LogoutResult.STILL_THERE, "couldn't be deleted"),
+])
+async def test_logging_out(how, says):
+    pc = PC(logged_in=True, logs_out=how)
     w = await pc.open(CLAUDE)
     w.log_out.click()
     await idle(w)
-    assert shown(w.log_in) is works and w.next.isEnabled() is not works
-    assert w.unsaved() == {("", "backend"): "auto"}
+    out = how is not LogoutResult.STILL_THERE
+    assert shown(w.log_in) is out and w.next.isEnabled() is not out
+    assert says in w.login_note.text() and w.unsaved() == {("", "backend"): "auto"}
+
+
+async def test_closing_while_logging_out_still_tells_the_app():
+    pc = PC(logged_in=True)
+    pc.may_log_out.clear()  # Anthropic takes its time
+    w = await pc.open(CLAUDE)
+    w.log_out.click()
+    await asyncio.sleep(0.05)
+    told = []
+    w.closed.connect(lambda: told.append(w.unsaved()))
+    w.close()
+    assert told == [{("", "backend"): "auto"}] and not pc.logged_in
+    pc.may_log_out.set()
+
+
+async def test_logging_out_does_not_take_the_owner_off_their_plan():
+    w = await PC(logged_in=True).open(CLAUDE, CLI)
+    w.use_login.setChecked(True)
+    w.log_out.click()
+    await idle(w)
+    assert w.unsaved() == {("", "backend"): "cli"}
+
+
+async def test_a_login_that_ran_out_can_be_renewed_here():
+    pc = PC(logged_in=True, login_works=KeyCheck.REJECTED)
+    w = await pc.open(CLAUDE)
+    assert "ran out" in w.login_note.text() and shown(w.log_in) and not w.next.isEnabled()
+    pc.login_ends = LoginResult.TIMED_OUT  # the old one is still stored, but doesn't count
+    await begin_login(w)
+    pc.logins[0].ended.set()
+    await idle(w)
+    assert shown(w.log_in) and not w.next.isEnabled()
+
+
+@pytest.mark.parametrize("too_late", [False, True])
+async def test_choosing_a_key_stops_a_login_that_is_going_on(too_late):
+    pc = PC(stored=True)
+    w = await pc.open(CLAUDE)
+    w.use_login.setChecked(True)
+    await begin_login(w)
+    pc.logged_in = too_late  # it had just been stored
+    w.use_key.setChecked(True)
+    assert pc.logins[0].ended.is_set()
+    w._show_page(VOICE)
+    w.go_next()
+    await idle(w)
+    assert w.page == TRY and not pc.logged_in and len(pc.applied) == 1
+
+
+async def test_a_login_that_ends_as_the_window_closes_reaches_the_app():
+    pc = PC()
+    w = await pc.open(CLAUDE)
+    await begin_login(w)
+    pc.logged_in = True
+    w.close()
+    assert w.unsaved() == {("", "backend"): "auto"} and pc.done == 1
+
+
+async def test_a_key_saved_later_replaces_the_login():
+    pc = PC(logged_in=True)
+    w = await pc.open(CLAUDE)
+    w.use_key.setChecked(True)
+    w.key.setText(KEY)
+    w.save_key()
+    await idle(w)
+    assert pc.saved_keys == [KEY] and not pc.logged_in and w.unsaved() == {("", "backend"): "auto"}
 
 
 @pytest.mark.parametrize("works", [True, False])
 async def test_choosing_a_key_ends_the_login_so_only_one_account_pays(works):
-    pc = PC(stored=True, logged_in=True, logs_out=works)
+    pc = PC(stored=True, logged_in=True,
+            logs_out=LogoutResult.DONE if works else LogoutResult.STILL_THERE)
     w = await pc.open(CLAUDE)
     w.use_key.setChecked(True)
     assert "logs out" in w.key_note.text()

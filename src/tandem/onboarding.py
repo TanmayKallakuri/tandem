@@ -171,7 +171,7 @@ async def check_login(client_factory: Callable[..., Any] | None = None) -> KeyCh
         options = login.client_options()
     except anthropic.CredentialsError as exc:
         log.warning("%s", exc)
-        return KeyCheck.FAILED
+        return KeyCheck.REJECTED
     return await _try_client(options, client_factory)
 
 
@@ -186,7 +186,11 @@ async def _try_client(options: dict[str, Any],
         return KeyCheck.REJECTED
     except anthropic.APIConnectionError:  # before the next line: renewing a login raises both
         return KeyCheck.OFFLINE
-    except (anthropic.CredentialsError, anthropic.WorkloadIdentityError):
+    except anthropic.WorkloadIdentityError as exc:  # the login couldn't be renewed
+        status = exc.status_code or 0
+        log.warning("renewing the login failed (%s)", status)
+        return KeyCheck.FAILED if status == 429 or status >= 500 else KeyCheck.REJECTED
+    except anthropic.CredentialsError:
         return KeyCheck.REJECTED
     except Exception as exc:
         log.warning("checking the way to Claude failed: %s", type(exc).__name__)

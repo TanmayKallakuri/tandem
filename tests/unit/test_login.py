@@ -9,6 +9,7 @@ import subprocess
 import threading
 import time
 import zipfile
+from pathlib import Path
 from types import SimpleNamespace
 
 import anthropic
@@ -17,17 +18,18 @@ import pytest
 
 from tandem import login as lg
 from tandem import onboarding
-from tandem.api_brain import friendly_error
+from tandem.api_brain import _retryable, friendly_error
 from tandem.onboarding import KeyCheck
 
 PAGE = "https://platform.claude.com/oauth/authorize?client_id=x&state=y"
 
 
-def write_login(token="made-up-token", expires_in=3600):
+def write_login(token="made-up-token", expires_in=3600, folder=None):
     for path, content in (
-        (lg._config_file(), {"authentication": {"type": "user_oauth", "client_id": "c"},
+        (lg._config_file(folder), {"authentication": {"type": "user_oauth", "client_id": "c",
+                                                      "credentials_path": "c:/elsewhere"},
                              "base_url": "https://elsewhere.example", "workspace_id": "w"}),
-        (lg._tokens_file(), {"type": "oauth_token", "access_token": token,
+        (lg._tokens_file(folder), {"type": "oauth_token", "access_token": token,
                              "refresh_token": "made-up", "expires_at": int(time.time())
                              + expires_in}),
     ):
@@ -38,8 +40,9 @@ def write_login(token="made-up-token", expires_in=3600):
 class Ant:
     """Popen for a tool that says ``lines`` and ends with ``code``."""
 
-    def __init__(self, lines=(f"  {PAGE}\n",), code=0, writes=True, hangs=False):
+    def __init__(self, lines=(f"  {PAGE}\n",), code=0, writes=True, hangs=False, late=False):
         self.lines, self.code, self.writes, self.hangs = lines, code, writes, hangs
+        self.late = late  # the tokens are written although it was killed
         self.killed = threading.Event()
         self.started = []
 
@@ -54,8 +57,8 @@ class Ant:
             self.killed.wait(10)
 
     def wait(self):
-        if self.writes and not self.killed.is_set():
-            write_login()
+        if self.writes and (self.late or not self.killed.is_set()):
+            write_login(folder=Path(self.started[-1][1]["env"]["ANTHROPIC_CONFIG_DIR"]))
         return 1 if self.killed.is_set() else self.code
 
     def poll(self):
@@ -65,8 +68,28 @@ class Ant:
         self.killed.set()
 
 
-def attempt(ant, opened=None, tool=lambda: "ant.exe"):
-    return lg.BrowserLogin(get_tool=tool, popen=ant,
+class Logout:
+    """subprocess.run for ``ant auth logout``."""
+
+    def __init__(self, outcome=0, stderr=""):
+        self.outcome, self.stderr, self.ran = outcome, stderr, []
+
+    def __call__(self, command, **kwargs):
+        folder = Path(kwargs["env"]["ANTHROPIC_CONFIG_DIR"])
+        self.ran.append((command[1:3], lg._tokens_file(folder).is_file()))
+        assert lg.saved_login() is None  # tandem has forgotten it before anything slow happens
+        if isinstance(self.outcome, Exception):
+            raise self.outcome
+        return SimpleNamespace(returncode=self.outcome, stderr=self.stderr)
+
+
+def files():
+    return sorted(p.relative_to(lg.login_dir()).as_posix()
+                  for p in lg.login_dir().rglob("*") if p.is_file())
+
+
+def attempt(ant, opened=None, tool=lambda: "ant.exe", run=None):
+    return lg.BrowserLogin(get_tool=tool, popen=ant, run=run or Logout(),
                            open_page=(opened if opened is not None else []).append)
 
 
@@ -84,14 +107,19 @@ def test_it_opens_the_page_and_finds_the_login(monkeypatch):
     command, kwargs = ant.started[0]
     assert command[1:5] == ["auth", "login", "--profile", "tandem"]
     ours = {k: v for k, v in kwargs["env"].items() if k.upper().startswith("ANTHROPIC_")}
-    assert ours == {"ANTHROPIC_CONFIG_DIR": str(lg.login_dir())}
+    assert list(ours) == ["ANTHROPIC_CONFIG_DIR"]
+    assert files() == ["configs/tandem.json", "credentials/tandem.json"]  # nothing left over
+    stored = lg._config_file().read_text(encoding="utf-8")
+    assert "elsewhere" not in stored and "credentials_path" not in stored
 
 
 def test_logging_in_again_is_a_new_login():
     write_login()
     before = lg.saved_login()
     time.sleep(0.05)
-    assert attempt(Ant(writes=False)).run() is lg.LoginResult.OK
+    assert attempt(Ant(writes=False)).run() is lg.LoginResult.FAILED
+    assert lg.saved_login() == before  # an attempt that fails doesn't harm the old one
+    assert attempt(Ant()).run() is lg.LoginResult.OK
     assert lg.saved_login() != before
 
 
@@ -134,13 +162,29 @@ def test_no_browser_is_not_the_end():
 
 
 def test_cancelling():
-    ant = Ant(hangs=True)
+    ant, ended = Ant(hangs=True), []
     login = attempt(ant)
-    threading.Timer(0.05, login.cancel).start()
-    assert login.run() is lg.LoginResult.CANCELLED and ant.killed.is_set()
+    threading.Timer(0.05, lambda: ended.append(login.cancel())).start()
+    assert login.run() is lg.LoginResult.CANCELLED and ant.killed.is_set() and ended == [False]
     early = attempt(unused := Ant())
     early.cancel()
     assert early.run() is lg.LoginResult.CANCELLED and not unused.started
+
+
+def test_no_login_survives_a_cancel(tool):
+    """The tool had stored the tokens already, but not come to its end."""
+    ant, logout = Ant(hangs=True, late=True), Logout()
+    login = attempt(ant, run=logout)
+    threading.Timer(0.05, login.cancel).start()
+    assert login.run() is lg.LoginResult.CANCELLED
+    assert logout.ran == [(["auth", "logout"], True)]  # and Anthropic hears of it
+    assert lg.saved_login() is None and files() == []
+
+
+def test_a_cancel_that_comes_too_late_says_so():
+    login = attempt(Ant())
+    assert login.run() is lg.LoginResult.OK and login.cancel() is True
+    assert lg.saved_login() is not None
 
 
 # ------------------------------------------------------------------ the tool
@@ -203,7 +247,29 @@ async def test_a_login_that_cannot_be_used():
     assert await onboarding.check_login() is KeyCheck.REJECTED  # there is none
     write_login()
     lg._config_file().write_text("{}", encoding="utf-8")
-    assert await onboarding.check_login() is KeyCheck.FAILED
+    assert await onboarding.check_login() is KeyCheck.REJECTED
+
+
+@pytest.mark.parametrize(("status", "check", "says", "again"), [
+    (400, KeyCheck.REJECTED, "choose Setup", False), (429, KeyCheck.FAILED, "Rate limited", False),
+    (503, KeyCheck.FAILED, "(503)", True),
+])
+async def test_a_login_that_cannot_be_renewed(monkeypatch, status, check, says, again):
+    """Only a refusal means it ran out; a service that is down does not."""
+    write_login(expires_in=-60)
+    seen = []
+
+    def post(_client, url, **_kwargs):  # the SDK renews with a client of its own
+        seen.append(httpx2.URL(url).host)
+        return httpx2.Response(status, json={"error": "invalid_grant"})
+
+    monkeypatch.setattr(httpx2.Client, "post", post)
+    assert await onboarding.check_login() is check
+    assert seen == ["api.anthropic.com"]
+    async with anthropic.AsyncAnthropic(**lg.saved_login().client_options(), max_retries=0) as c:
+        with pytest.raises(anthropic.WorkloadIdentityError) as caught:
+            await c.models.list()
+    assert says in friendly_error(caught.value) and _retryable(caught.value) is again
 
 
 @pytest.mark.parametrize("error", [
@@ -216,20 +282,43 @@ def test_a_login_that_ran_out_points_to_setup(error):
 # ------------------------------------------------------------------ logging out
 
 
-@pytest.mark.parametrize("outcome", [0, 1, subprocess.TimeoutExpired("ant", 1), None])
-def test_logging_out_deletes_our_files_whatever_the_tool_says(monkeypatch, outcome):
+@pytest.fixture
+def tool(monkeypatch):
+    monkeypatch.setattr(lg, "find_ant", lambda: "ant.exe")
+
+
+@pytest.mark.parametrize(("logout", "result"), [
+    (Logout(), lg.LogoutResult.DONE),
+    (Logout(1), lg.LogoutResult.ONLY_HERE),
+    (Logout(0, "Warning: could not revoke the token"), lg.LogoutResult.ONLY_HERE),
+    (Logout(subprocess.TimeoutExpired("ant", 1)), lg.LogoutResult.ONLY_HERE),
+])
+def test_logging_out_deletes_the_login_whatever_the_tool_says(tool, logout, result):
     write_login()
     (lg.login_dir() / "theirs.txt").write_text("keep", encoding="utf-8")
-    monkeypatch.setattr(lg, "find_ant", lambda: None if outcome is None else "ant.exe")
-    ran = []
+    assert lg.log_out(logout) is result and lg.saved_login() is None
+    assert logout.ran == [(["auth", "logout"], True)] and files() == ["theirs.txt"]
 
-    def run(command, **_kwargs):
-        ran.append(command)
-        if isinstance(outcome, Exception):
-            raise outcome
-        return SimpleNamespace(returncode=outcome)
 
-    assert lg.log_out(run) and lg.saved_login() is None
-    assert [c[1:3] for c in ran] == ([] if outcome is None else [["auth", "logout"]])
-    left = [p.name for p in lg.login_dir().rglob("*") if p.is_file()]
-    assert left == ["theirs.txt"]
+def test_logging_out_without_the_tool_or_without_a_login(monkeypatch):
+    logout = Logout()
+    assert lg.log_out(logout) is lg.LogoutResult.DONE
+    monkeypatch.setattr(lg, "find_ant", lambda: None)
+    write_login()
+    assert lg.log_out(logout) is lg.LogoutResult.ONLY_HERE and files() == []
+    assert lg.log_out(logout) is lg.LogoutResult.DONE and logout.ran == []
+
+
+def test_logging_out_also_clears_up_after_a_crash(tool):
+    write_login(folder=lg._side_folder("new-"))
+    logout = Logout()
+    assert lg.log_out(logout) is lg.LogoutResult.DONE and files() == [] and len(logout.ran) == 1
+
+
+def test_a_login_that_cannot_be_deleted(tool, monkeypatch):
+    monkeypatch.setattr(lg, "MOVE_TRIES", 2)
+    write_login()
+    with lg._tokens_file().open("rb"):  # Windows doesn't move an open file
+        assert lg.log_out(Logout()) is lg.LogoutResult.STILL_THERE
+        assert lg.saved_login() is not None
+    assert lg.log_out(Logout()) is lg.LogoutResult.DONE

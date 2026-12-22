@@ -21,11 +21,13 @@ import json
 import logging
 import os
 import re
+import shutil
 import socket
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import urllib.request
 import zipfile
 from collections.abc import Callable
@@ -52,6 +54,7 @@ API_URL = "https://api.anthropic.com"
 LOGIN_PAGE = "https://platform.claude.com/oauth/"  # the only page tandem opens for this
 WAIT_MINUTES = 5
 LOGOUT_TIMEOUT_S = 20.0
+MOVE_TRIES = 20
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
@@ -62,12 +65,12 @@ def login_dir() -> Path:
     return data_dir() / "login"
 
 
-def _config_file() -> Path:
-    return login_dir() / "configs" / f"{PROFILE}.json"
+def _config_file(folder: Path | None = None) -> Path:
+    return (folder or login_dir()) / "configs" / f"{PROFILE}.json"
 
 
-def _tokens_file() -> Path:
-    return login_dir() / "credentials" / f"{PROFILE}.json"
+def _tokens_file(folder: Path | None = None) -> Path:
+    return (folder or login_dir()) / "credentials" / f"{PROFILE}.json"
 
 
 @dataclass(frozen=True)
@@ -151,11 +154,66 @@ def get_ant(fetch: Callable[[str], bytes] = _fetch) -> Path:
     return target
 
 
-def _ant_env() -> dict[str, str]:
+def _ant_env(folder: Path) -> dict[str, str]:
     """No ANTHROPIC_* variable of theirs may choose another page, account or folder."""
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith("ANTHROPIC_")}
-    env["ANTHROPIC_CONFIG_DIR"] = str(login_dir())
+    env["ANTHROPIC_CONFIG_DIR"] = str(folder)
     return env
+
+
+# The tool never works in the login's own folder but in one beside the files, so that a login
+# is there all at once or not at all, and is gone the moment somebody logs out.
+
+
+def _side_folder(prefix: str) -> Path:
+    login_dir().mkdir(parents=True, exist_ok=True)
+    return Path(tempfile.mkdtemp(dir=login_dir(), prefix=prefix))
+
+
+def _move(source: Path, target: Path) -> None:
+    """Raises OSError if something keeps the file open for longer than a moment."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    for _ in range(MOVE_TRIES - 1):
+        try:
+            os.replace(source, target)
+            return
+        except FileNotFoundError:
+            raise
+        except OSError:
+            time.sleep(0.05)
+    os.replace(source, target)
+
+
+def _keep(folder: Path) -> None:
+    """Make the login in ``folder`` tandem's own. Raises OSError, or ValueError, KeyError or
+    TypeError if it isn't one."""
+    config = json.loads(_config_file(folder).read_text(encoding="utf-8"))
+    config["authentication"].pop("credentials_path", None)  # it would name the side folder
+    config.pop("base_url", None)
+    _config_file(folder).write_text(json.dumps(config), encoding="utf-8")
+    _move(_tokens_file(folder), _tokens_file())
+    _move(_config_file(folder), _config_file())
+
+
+def _discard(folder: Path, run: Callable[..., Any]) -> bool:
+    """Cancel the login in ``folder``, if there is one, at Anthropic, and delete it here. False
+    if Anthropic wasn't told."""
+    cancelled = True
+    if _tokens_file(folder).exists():
+        cancelled = False
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            if (ant := find_ant()) is not None:
+                done = run([str(ant), "auth", "logout", "--profile", PROFILE],
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=LOGOUT_TIMEOUT_S,
+                           env=_ant_env(folder), cwd=tempfile.gettempdir(),
+                           creationflags=_NO_WINDOW)
+                # Offline it still ends with 0 and only says so.
+                cancelled = done.returncode == 0 and "could not revoke" not in done.stderr
+        if not cancelled:
+            log.warning("a login was only deleted here, not cancelled at Anthropic")
+    shutil.rmtree(folder, ignore_errors=True)
+    return cancelled
 
 
 # ============================================================================ logging in and out
@@ -167,6 +225,12 @@ class LoginResult(Enum):
     TIMED_OUT = "timed_out"
     OFFLINE = "offline"  # the login tool couldn't be downloaded
     FAILED = "failed"
+
+
+class LogoutResult(Enum):
+    DONE = "done"
+    ONLY_HERE = "only_here"  # deleted on this PC, but Anthropic couldn't be told
+    STILL_THERE = "still_there"  # the file couldn't be deleted
 
 
 def _free_port() -> int:
@@ -185,13 +249,16 @@ class BrowserLogin:
 
     def __init__(self, *, get_tool: Callable[[], Path] = get_ant,
                  open_page: Callable[[str], None] = _open_page,
-                 popen: Callable[..., Any] = subprocess.Popen) -> None:
+                 popen: Callable[..., Any] = subprocess.Popen,
+                 run: Callable[..., Any] = subprocess.run) -> None:
         self._get_tool = get_tool
         self._open_page = open_page
         self._popen = popen
+        self._run_tool = run
         self._lock = threading.Lock()
         self._process: Any = None
         self._cancelled = False
+        self._kept = False
         self.page = ""  # the login page's address, as soon as it is known
 
     def run(self) -> LoginResult:
@@ -203,6 +270,17 @@ class BrowserLogin:
         except Exception as exc:
             log.warning("the login tool can't be used: %s", exc)
             return LoginResult.FAILED
+        try:
+            folder = _side_folder("new-")
+        except OSError as exc:
+            log.warning("no place for the login: %s", type(exc).__name__)
+            return LoginResult.FAILED
+        try:
+            return self._attempt(ant, folder)
+        finally:
+            _discard(folder, self._run_tool)
+
+    def _attempt(self, ant: Path, folder: Path) -> LoginResult:
         # --no-browser: tandem opens the page, so it can show the link if no browser comes up.
         command = [str(ant), "auth", "login", "--profile", PROFILE, "--no-browser",
                    "--callback-port", str(_free_port()), "--timeout", f"{WAIT_MINUTES}m"]
@@ -213,7 +291,7 @@ class BrowserLogin:
                 self._process = self._popen(
                     command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                     stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
-                    env=_ant_env(), cwd=tempfile.gettempdir(), creationflags=_NO_WINDOW)
+                    env=_ant_env(folder), cwd=tempfile.gettempdir(), creationflags=_NO_WINDOW)
             except OSError as exc:
                 log.warning("the login tool didn't start: %s", type(exc).__name__)
                 return LoginResult.FAILED
@@ -228,38 +306,43 @@ class BrowserLogin:
                 except OSError:
                     log.warning("no browser opened for the login page")
         code = self._process.wait()
-        if self._cancelled:
-            return LoginResult.CANCELLED
-        if code == 0 and saved_login() is not None:
-            with contextlib.suppress(OSError):
-                os.utime(_config_file())  # a new Login, also when the account is the same
-            return LoginResult.OK
+        with self._lock:
+            if self._cancelled:
+                return LoginResult.CANCELLED
+            if code == 0:
+                try:
+                    _keep(folder)
+                    self._kept = True
+                    return LoginResult.OK
+                except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+                    log.warning("the login couldn't be stored: %s", type(exc).__name__)
         log.warning("logging in ended with code %s", code)
         return LoginResult.TIMED_OUT if timed_out else LoginResult.FAILED
 
-    def cancel(self) -> None:
+    def cancel(self) -> bool:
+        """True: too late, tandem is logged in. Otherwise this attempt never will be."""
         with self._lock:
             self._cancelled = True
             if self._process is not None and self._process.poll() is None:
                 self._process.kill()
+            return self._kept
 
 
-def log_out(run: Callable[..., Any] = subprocess.run) -> bool:
-    """Cancel the login at Anthropic if that works, and delete it here in any case. False if
-    it couldn't be deleted."""
-    if saved_login() is not None:
-        try:
-            ant = find_ant()
-            done = ant is not None and run(
-                [str(ant), "auth", "logout", "--profile", PROFILE], stdin=subprocess.DEVNULL,
-                capture_output=True, timeout=LOGOUT_TIMEOUT_S, env=_ant_env(),
-                cwd=tempfile.gettempdir(), creationflags=_NO_WINDOW).returncode == 0
-        except (OSError, subprocess.SubprocessError):
-            done = False
-        if not done:
-            log.warning("the login was only deleted here, not cancelled at Anthropic")
-    # Tokens first: they are what matters if something is in the way.
-    for path in (_tokens_file(), _config_file(), login_dir() / "active_config"):
-        with contextlib.suppress(OSError):
-            path.unlink(missing_ok=True)
-    return not _tokens_file().exists()
+def log_out(run: Callable[..., Any] = subprocess.run) -> LogoutResult:
+    """Forget the login at once, then cancel it at Anthropic if that works."""
+    if not login_dir().is_dir():
+        return LogoutResult.DONE
+    try:
+        old = _side_folder("old-")
+        for path, target in ((_tokens_file(), _tokens_file(old)),
+                             (_config_file(), _config_file(old))):
+            with contextlib.suppress(FileNotFoundError):
+                _move(path, target)
+    except OSError as exc:
+        log.warning("the login can't be deleted: %s", type(exc).__name__)
+    # Also what an earlier attempt left behind if tandem was stopped in the middle of it.
+    told = [_discard(folder, run) for folder in (*login_dir().glob("old-*"),
+                                                 *login_dir().glob("new-*"))]
+    if _tokens_file().exists():
+        return LogoutResult.STILL_THERE
+    return LogoutResult.DONE if all(told) else LogoutResult.ONLY_HERE

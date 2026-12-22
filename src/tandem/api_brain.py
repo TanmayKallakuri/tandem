@@ -1264,6 +1264,8 @@ def _retryable(exc: BaseException) -> bool:
     if isinstance(exc, anthropic.APIStatusError):
         # An error in mid-stream arrives on a 200 response; only its type tells what it is.
         return exc.status_code in RETRYABLE_STATUS or exc.type in TRANSIENT_ERRORS
+    if isinstance(exc, anthropic.WorkloadIdentityError) and exc.status_code is not None:
+        return exc.status_code in RETRYABLE_STATUS  # renewing the login
     return isinstance(exc, anthropic.APIConnectionError)
 
 
@@ -1297,6 +1299,11 @@ def friendly_error(exc: BaseException) -> str:
     """A sentence the user can act on, never a stack trace."""
     if isinstance(exc, anthropic.APIConnectionError):  # first: renewing a login raises both
         return "Couldn't reach the Anthropic API. Check the internet connection."
+    if isinstance(exc, anthropic.WorkloadIdentityError):  # the login couldn't be renewed
+        if exc.status_code == 429:
+            return "Rate limited by the Anthropic API. Wait a moment and try again."
+        if (exc.status_code or 0) >= 500:
+            return f"Claude's service had a problem ({exc.status_code}). Try again shortly."
     if isinstance(exc, (anthropic.AuthenticationError, MissingKeyError,
                         anthropic.CredentialsError, anthropic.WorkloadIdentityError)):
         return ("Claude didn't accept tandem's login or API key; a login runs out after some "

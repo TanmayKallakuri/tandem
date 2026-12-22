@@ -47,7 +47,8 @@ REMOVE
   Quit tandem, then double-click "Uninstall tandem". Keep this folder for
   that, or download it again later. It removes the program and its Start
   menu entry. It asks before deleting your settings, logs, login and saved
-  API key.
+  API key. To cancel the login at Anthropic too, choose "Log out" in Setup
+  before you uninstall.
   Python and downloaded speech models stay.
 
 IF SOMETHING GOES WRONG

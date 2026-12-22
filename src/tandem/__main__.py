@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
+import os
 import sys
 import time
 from dataclasses import replace
@@ -119,6 +120,24 @@ def _install_crash_reporting(logdir) -> None:  # type: ignore[no-untyped-def]
     sys.excepthook = lambda t, v, tb: root.critical("uncaught error", exc_info=(t, v, tb))
 
 
+ONLY_HERE = ("Anthropic couldn't be told, so the login is deleted on this PC but may stay valid "
+             "there until it runs out.")
+
+
+def _other_choice(wanted: str) -> str:
+    """Why tandem won't use the "key" or "login" that was just stored, or ""."""
+    try:
+        backend = load().backend
+    except ConfigError:
+        return ""  # starting tandem says what is wrong with the file
+    uses = {"cli": "your Claude plan through Claude Code"}
+    if wanted == "login":
+        uses["api"] = "only an API key"
+    return "" if backend not in uses else (
+        f'Your settings say backend = "{backend}", so tandem keeps using {uses[backend]}. '
+        "Choose the other way in Setup to switch.")
+
+
 def _set_api_key(*, remove: bool) -> int:
     """Prompt for the key without echoing it, check it, store it. Never prints the key."""
     import getpass
@@ -142,26 +161,56 @@ def _set_api_key(*, remove: bool) -> int:
     if not credentials.store_key(key):
         print("Couldn't write to Windows Credential Manager.")
         return 1
+    if other := _other_choice("key"):
+        print(f"Stored. {other}")
+        return 0
+    from .login import LogoutResult, log_out, saved_login
+
+    if saved_login() is not None:  # it would come first, and the other account would pay
+        out = log_out()
+        if out is LogoutResult.STILL_THERE:
+            print("Stored, but tandem couldn't log out of the account you logged in to in the "
+                  "browser, and that one still pays. Quit tandem and run "
+                  "tandem login --remove.")
+            return 1
+        print("Logged out of the account you logged in to in the browser.")
+        if out is LogoutResult.ONLY_HERE:
+            print(ONLY_HERE)
     print("Stored. tandem will use it from its next start.")
     return 0
 
 
 def _login(*, remove: bool) -> int:
     """Log in to a Claude Console account in the browser, or out again."""
-    from .login import BrowserLogin, LoginResult, log_out
+    import threading
+
+    from .login import BrowserLogin, LoginResult, LogoutResult, log_out
     from .onboarding import KeyCheck, check_login
 
     if remove:
-        gone = log_out()
-        print("logged out" if gone else "The login couldn't be deleted. Quit tandem and retry.")
-        return 0 if gone else 1
+        out = log_out()
+        print({LogoutResult.DONE: "Logged out.", LogoutResult.ONLY_HERE: ONLY_HERE}.get(
+            out, "The login couldn't be deleted. Quit tandem and retry."))
+        return 1 if out is LogoutResult.STILL_THERE else 0
     print("Your browser opens Anthropic's login page. Finish there; Ctrl+C cancels.")
-    attempt = BrowserLogin()
+    attempt, results = BrowserLogin(), [LoginResult.FAILED]
+    # In a thread: Windows doesn't let Ctrl+C interrupt the wait for the login tool.
+    worker = threading.Thread(target=lambda: results.append(attempt.run()), daemon=True)
+    shown = False
     try:
-        result = attempt.run()
+        worker.start()
+        while worker.is_alive():
+            worker.join(0.2)
+            if attempt.page and not shown:
+                shown = True
+                print(f"If no page opened, open this one yourself:\n{attempt.page}")
     except KeyboardInterrupt:
-        attempt.cancel()
-        return 1
+        if not attempt.cancel():
+            worker.join(5)  # it cleans up after itself
+            print("Cancelled.")
+            return 1
+        worker.join()  # too late: it had just finished
+    result = results[-1]
     if result is not LoginResult.OK:
         print(f"Not logged in: {result.value.replace('_', ' ')}.")
         return 1
@@ -169,7 +218,7 @@ def _login(*, remove: bool) -> int:
         print("You're logged in, but Claude didn't answer a test request. Try "
               "tandem doctor --claude in a minute.")
         return 1
-    print("Logged in. tandem will use it from its next start.")
+    print(f"Logged in. {_other_choice('login') or 'tandem will use it from its next start.'}")
     return 0
 
 
@@ -212,6 +261,7 @@ def main(argv: list[str] | None = None) -> int:
                   logging.StreamHandler(sys.stderr)],
     )
     _install_crash_reporting(logdir)
+    os.environ.pop("ANTHROPIC_LOG", None)  # the SDK would undo the next lines when it loads
     # Third-party debug logs print whole objects (qasync logs every Frame it hands back);
     # screen contents must never reach the log file.
     for noisy in ("qasync", "comtypes", "PIL", "asyncio", "anthropic", "httpx", "httpcore",

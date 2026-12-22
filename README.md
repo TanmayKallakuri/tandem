@@ -195,9 +195,10 @@ file directly or open it from the tray menu.
 
 - **Screenshots** go to Claude so it can see what it's doing. tandem doesn't save them.
 - **Your login** happens on Anthropic's own page, so tandem never sees your password. It uses
-  [Anthropic's command-line tool](https://github.com/anthropics/anthropic-cli) for that and
-  keeps the login in `%LOCALAPPDATA%\tandem\login`, apart from Claude Code and other programs.
-  An API key is kept in Windows Credential Manager, never in a file.
+  [Anthropic's command-line tool](https://github.com/anthropics/anthropic-cli) for that, which
+  it downloads the first time (12 MB). The login is kept in `%LOCALAPPDATA%\tandem\login`, in a
+  plain file that other programs you run could read. Logging out deletes it and cancels it at
+  Anthropic. An API key is kept in Windows Credential Manager instead, never in a file.
 - **Your voice** is turned into text on your computer. The audio never leaves it.
 - **The activity log** in `%LOCALAPPDATA%\tandem\logs` records which steps ran and how
   long they took. It doesn't record screenshots, what was typed, or what you said, unless

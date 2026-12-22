@@ -43,7 +43,7 @@ from PySide6.QtWidgets import (
 
 from tandem import onboarding
 from tandem.config import Config
-from tandem.login import BrowserLogin, LoginResult, log_out, saved_login
+from tandem.login import BrowserLogin, LoginResult, LogoutResult, log_out, saved_login
 from tandem.onboarding import Changes, Hearing, KeyCheck, Mic, PlanState, PlanStatus
 from tandem.ui import native, theme, wording
 from tandem.ui.setup_parts import Button, Choice, Glyph, Picker, Road, TaskRow, VoiceLine
@@ -88,6 +88,9 @@ LOGIN_PROBLEMS = {
 }
 LOGIN_REFUSED = ("You logged in, but Anthropic refused tandem's test request, so tandem logged "
                  "out again. Check in the Claude Console that your account can use the API.")
+LOGIN_RAN_OUT = "Your login ran out. Log in again to keep using it."
+LOGGED_OUT_HERE = ("Logged out on this PC. Anthropic couldn't be told, so the login may stay valid "
+                   "there until it runs out.")
 LOGIN_STAYS = "The login couldn't be deleted from this PC. Try again in a moment."
 
 
@@ -124,7 +127,7 @@ class SetupServices:
     logged_in: Callable[[], bool] = _logged_in
     login: Callable[[], BrowserLogin] = BrowserLogin
     check_login: Callable[[], Awaitable[KeyCheck]] = onboarding.check_login
-    log_out: Callable[[], bool] = log_out
+    log_out: Callable[[], LogoutResult] = log_out
     mics: Callable[[], list[Mic]] = onboarding.current_mics
     hearing: Callable[[], Hearing] = onboarding.hearing
     model_ready: Callable[[Hearing], bool] = onboarding.speech_model_ready
@@ -606,11 +609,19 @@ class SetupWindow(QWidget):
              self.use_key if self._saved.backend == "api" or (has_key and not self._logged_in)
              else self.use_login).setChecked(True)
         self._sync_claude()
+        if self._logged_in:
+            self._spawn(self._try_saved_login())
         if self._offer_plan:
             self.check_plan()
         self._hearing = await asyncio.to_thread(self._do.hearing)
         self._model_ready = await asyncio.to_thread(self._do.model_ready, self._hearing)
         self._sync_voice_notes()
+
+    async def _try_saved_login(self) -> None:
+        if (await self._do.check_login() is KeyCheck.REJECTED and self._logged_in
+                and self._login is None and not self._logging_out):
+            self._logged_in, self._login_problem = False, LOGIN_RAN_OUT
+            self._sync_claude()
 
     def go_next(self) -> None:
         if not self.next.isEnabled() or self._saving or self._trying:
@@ -704,6 +715,8 @@ class SetupWindow(QWidget):
         self.check_again.setText("Checking…" if self._checking_plan else "Check again")
         self.check_again.setEnabled(not self._checking_plan)
 
+        if not self.use_login.isChecked():
+            self._cancel_login()  # or it would go on unseen and could end up paying
         self._sync_login()
         self.key_box.setVisible(self.use_key.isChecked())
         entering = self._replacing or not (self._key_stored or self._env_key)
@@ -738,13 +751,17 @@ class SetupWindow(QWidget):
         if going is not None:
             self._note_login("Finish in your browser. tandem notices by itself. If no page "
                              "opened, copy the link into your browser." if going.page else
-                             "Opening Anthropic's login page…")
+                             "Opening Anthropic's login page… The first time, tandem "
+                             "downloads Anthropic's login tool for this (12 MB).")
+        elif there and self._login_problem:
+            self._note_login(self._login_problem, "danger")
         elif there:
             self._note_login("You're logged in on this PC. A new account needs credit before "
                              "Claude can start.")
         elif not self._login_problem:
             self._note_login("You log in on Anthropic's own page, so tandem never sees your "
-                             "password. The login stays in your user folder on this PC.")
+                             "password. It keeps the login in a file in your user folder, "
+                             "which other programs you run could read.")
         else:
             self._note_login(self._login_problem, "danger")
 
@@ -761,7 +778,8 @@ class SetupWindow(QWidget):
             self._spawn(self._log_in(self._login))
 
     async def _log_in(self, login: BrowserLogin) -> None:
-        problem = LOGIN_PROBLEMS[LoginResult.FAILED]
+        result = LoginResult.FAILED
+        problem = LOGIN_PROBLEMS[result]
         try:
             attempt = asyncio.ensure_future(asyncio.to_thread(login.run))
             while not attempt.done():
@@ -778,16 +796,18 @@ class SetupWindow(QWidget):
             log.warning("logging in failed: %s", type(exc).__name__)
         finally:
             self._login = None
-        self._logged_in = await asyncio.to_thread(self._do.logged_in)
+        # An old login that ran out may still be stored: that one doesn't count.
+        self._logged_in = (result is LoginResult.OK and not problem
+                           and await asyncio.to_thread(self._do.logged_in))
         self._login_problem = problem
         self._sync_claude()
         QApplication.alert(self)  # they are in the browser: blink in the taskbar
         if self._logged_in:
             self.next.setFocus(Qt.FocusReason.OtherFocusReason)
 
-    def _cancel_login(self) -> None:
-        if self._login is not None:
-            self._login.cancel()
+    def _cancel_login(self) -> bool:
+        """True if it was too late for that."""
+        return self._login is not None and self._login.cancel()
 
     def _copy_link(self) -> None:
         if self._login is not None and self._login.page:
@@ -801,16 +821,16 @@ class SetupWindow(QWidget):
             self._spawn(self._log_out())
 
     async def _log_out(self) -> bool:
-        gone = False
+        out, self._untold = LogoutResult.STILL_THERE, True  # at once: they may close it now
         try:
-            gone = await asyncio.to_thread(self._do.log_out)
+            out = await asyncio.to_thread(self._do.log_out)
         finally:
             self._logging_out = False
-            self._untold = True
-            self._logged_in = not gone
-            self._login_problem = "" if gone else LOGIN_STAYS
+            self._logged_in = out is LogoutResult.STILL_THERE
+            self._login_problem = {LogoutResult.DONE: "", LogoutResult.ONLY_HERE: LOGGED_OUT_HERE,
+                                   LogoutResult.STILL_THERE: LOGIN_STAYS}[out]
             self._sync_claude()
-        return gone
+        return not self._logged_in
 
     def _note_key(self, text: str, role: str = "text_2") -> None:
         self.key_note.setText(text)
@@ -845,6 +865,8 @@ class SetupWindow(QWidget):
                 self._untold = True  # before it is written: they may close the window now
                 if await asyncio.to_thread(self._do.store_key, key):
                     self._key_stored, self._replacing, problem = True, False, ""
+                    if await asyncio.to_thread(self._do.logged_in):
+                        await self._log_out()  # the login would come before the new key
                 else:
                     self._untold = before
         except Exception as exc:
@@ -940,7 +962,11 @@ class SetupWindow(QWidget):
     def unsaved(self) -> Changes:
         """What the app still has to be told once the window is closed. A key or login that
         was saved here must not lie around to be billed from the next start on, unannounced."""
-        return self._brain_change() if self._untold else {}
+        if not self._untold:
+            return {}
+        if self.use_login.isChecked() and (self._logging_out or not self._logged_in):
+            return {("", "backend"): self._saved.backend}  # logged out: nothing new to use
+        return self._brain_change()
 
     def changes(self) -> Changes:
         talk = self.talk.isChecked()
@@ -956,7 +982,8 @@ class SetupWindow(QWidget):
         self._meter.close()  # before voice mode opens the same microphone
         try:
             # One way to Claude at a time, so nobody has to wonder which account pays.
-            if self.use_key.isChecked() and self._logged_in and not await self._log_out():
+            if (self.use_key.isChecked() and await asyncio.to_thread(self._do.logged_in)
+                    and not await self._log_out()):
                 problem = LOGIN_STAYS
             else:
                 problem = await self._host.apply_setup(self.changes())
@@ -1074,7 +1101,8 @@ class SetupWindow(QWidget):
             self._is_closed = True
             self.line.stop()
             self._meter.shutdown()
-            self._cancel_login()
+            if self._cancel_login():
+                self._login, self._logged_in, self._untold = None, True, True
             if self._claude_ready():
                 self._do.mark_done()  # tandem can work as it is: don't ask again
             for task in list(self._tasks):
