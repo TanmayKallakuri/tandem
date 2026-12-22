@@ -57,6 +57,25 @@ CPU_THREADS = max(4, min(8, (os.cpu_count() or 8) // 2))
 GPU_MODEL = "large-v3-turbo"
 CPU_FALLBACK_MODEL = "small.en"
 
+# Whisper's encoder always works through 30 s of audio, mostly padding for a spoken
+# command. On the CPU it gets 15 s when the sentence fits: under half the time, and in
+# tests about as accurate. 5-10 s were quicker still but repeated words ("No. No.") and
+# misheard commands over background talk.
+FRAMES_PER_S = 100
+CPU_WINDOW_S = 15
+EARLY_WINDOW_S = 5  # the early look for the wake phrase only reads the first words
+# A second try is enough: six (the default) took up to 25 s on a noisy clip.
+CPU_TEMPERATURES = (0.0, 0.4)
+
+
+def fit_window(features: np.ndarray, window_s: int) -> np.ndarray:
+    """``features`` (mel bins x frames, padded with zeros to 30 s) cut to ``window_s``,
+    unless the sound in it needs more."""
+    used = np.flatnonzero(features.reshape(-1, features.shape[-1]).any(axis=0))
+    frames = int(used[-1]) + 1 if used.size else 0
+    window = window_s * FRAMES_PER_S
+    return features[..., :window] if frames + FRAMES_PER_S <= window else features
+
 
 def register_cuda_dlls() -> list[str]:
     """Let CTranslate2 find NVIDIA's cuBLAS/cuDNN DLLs installed from pip
@@ -83,8 +102,15 @@ register_cuda_dlls()
 def _default_factory(model: str, device: str, compute: str) -> Any:
     from faster_whisper import WhisperModel
 
+    class ShortWindowModel(WhisperModel):  # type: ignore[misc]
+        window_s = CPU_WINDOW_S
+
+        def encode(self, features: np.ndarray) -> Any:
+            return super().encode(fit_window(features, self.window_s))
+
+    cls = ShortWindowModel if device == "cpu" else WhisperModel
     # 8 threads measured fastest with 16 logical CPUs for small/base models
-    return WhisperModel(model, device=device, compute_type=compute, cpu_threads=CPU_THREADS)
+    return cls(model, device=device, compute_type=compute, cpu_threads=CPU_THREADS)
 
 
 class Transcriber:
@@ -179,7 +205,23 @@ class Transcriber:
         list(segments)
         self._run(noise)
 
-    def _run(self, audio: np.ndarray) -> str:
+    def peek(self, audio: np.ndarray) -> str:
+        """The first words of a sentence still being spoken, to show early that it was
+        heard. CPU only. Returns "" rather than wait for the model."""
+        if not self.ready or self.device != "cpu" or not self._run_lock.acquire(blocking=False):
+            return ""
+        try:
+            self._model.window_s = EARLY_WINDOW_S
+            text = self._run(audio, temperature=0.0, max_new_tokens=8)
+        finally:
+            self._model.window_s = CPU_WINDOW_S
+            self._run_lock.release()
+        log.debug("stt early: %r", text)
+        return text
+
+    def _run(self, audio: np.ndarray, **options: Any) -> str:
+        if self.device == "cpu":
+            options.setdefault("temperature", CPU_TEMPERATURES)
         segments, _info = self._model.transcribe(
             audio.astype(np.float32, copy=False),
             beam_size=1,
@@ -192,6 +234,7 @@ class Transcriber:
             # base.en otherwise "hears" "Thank you." / "Thanks for watching." in it.
             vad_filter=True,
             vad_parameters={"min_silence_duration_ms": 300, "speech_pad_ms": 200},
+            **options,
         )
         return " ".join(s.text.strip() for s in segments).strip()
 

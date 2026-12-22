@@ -37,6 +37,9 @@ STRICT_ENERGY_FLOOR = 600.0
 MAX_UTTERANCE_AGE_S = 8.0  # older than this when its turn comes: not "just said"
 MAX_DELIVERY_AGE_S = 15.0  # ...and once transcribed (a slow CPU needs a few seconds)
 MAX_STT_FAILURES = 3  # this many transcriptions failing in a row turns voice off
+EARLY_LOOK_MS = 1200  # this far into a sentence, look whether it starts "Hey Claude"
+SHORT_S = 2.5  # audio this short may be "stop" or "no": it doesn't queue behind long talk
+MAX_WAITING_LONG = 2  # longer sentences waiting; beyond this the oldest is given up
 
 StreamFactory = Callable[[int | None, Callable[[np.ndarray], None]], Any]
 
@@ -46,6 +49,16 @@ class _Captured(NamedTuple):
     started_at: float  # clock() when the words began
     generation: int  # which start() captured it
     ended_at: float  # clock() when they finished
+    number: int = 0  # counts sentences, to match an early look to its sentence
+
+    @property
+    def long(self) -> bool:
+        return len(self.audio) > SHORT_S * SAMPLE_RATE
+
+
+class _Early(NamedTuple):
+    audio: np.ndarray
+    number: int
 
 
 def _takes_two(fn: Callable[..., None]) -> bool:
@@ -97,8 +110,15 @@ class VoiceSession:
         device_resolver: Callable[[str], int | None] = find_input_device,
         is_speech: Callable[[bytes], bool] | None = None,
         clock: Callable[[], float] = time.monotonic,
+        # "wake": the sentence being spoken starts "Hey Claude". "loading", "behind":
+        # something said was (or will be) missed; "behind_wake": one that had that start.
+        on_notice: Callable[[str], None] | None = None,
     ) -> None:
         self.cfg = cfg
+        self._on_notice = on_notice
+        self._number = 0  # of the sentence now being spoken, or last spoken
+        self._looked = 0  # the last sentence that had its early look
+        self._woken = 0  # the last one found to start with the wake phrase
         self._on_utterance = on_utterance
         self._pass_started_at = _takes_two(on_utterance)
         self._owns_speaker = speaker is None
@@ -117,7 +137,7 @@ class VoiceSession:
         self._clock = clock
         self._seg: Segmenter | None = None
         self._frames: queue.Queue[np.ndarray | None] = queue.Queue(maxsize=400)  # ~12 s
-        self._stt_q: queue.Queue[_Captured | None] = queue.Queue()
+        self._stt_q: queue.Queue[_Captured | _Early | None] = queue.Queue()
         self._stream: Any = None
         self._threads: list[threading.Thread] = []
         self._lock = threading.RLock()
@@ -303,22 +323,93 @@ class VoiceSession:
                     self._in_speech = True
                 # the event fires only once start_ms of speech has been heard
                 self._speech_t = now - self.cfg.start_ms / 1000.0
+                self._number += 1
                 self._refresh_state()
+                if not getattr(self._transcriber, "ready", True):
+                    self._notice("loading")
                 self._safe(self._on_speech_start)
             elif ev.kind == "utterance" and ev.audio is not None:
                 with self._lock:
                     self._in_speech = False
                     self._pending += 1
                 self._stt_q.put(
-                    _Captured(ev.audio, self._speech_t, self._generation, now))
+                    _Captured(ev.audio, self._speech_t, self._generation, now, self._number))
+        self._look_early()
         self._refresh_state()
 
-    def _stt_loop(self, stt_q: queue.Queue[_Captured | None]) -> None:
+    def _on_cpu(self) -> bool:
+        return getattr(self._transcriber, "device", None) == "cpu"
+
+    def _look_early(self) -> None:
+        """Queue one look at the start of the sentence being spoken, if the model is idle."""
+        if (
+            self._seg is None
+            or self._looked == self._number
+            or self._pending
+            or self.is_speaking
+            or not self._on_cpu()
+            or not getattr(self._transcriber, "ready", False)
+        ):
+            return
+        audio = self._seg.so_far(EARLY_LOOK_MS)
+        if audio is not None:
+            self._looked = self._number
+            self._stt_q.put(_Early(audio, self._number))
+
+    def _handle_early(self, item: _Early) -> None:
+        # Over already, or another sentence waiting: the real transcription comes first.
+        if self._pending or not self._in_speech or item.number != self._number or self._paused:
+            return
+        try:
+            text = self._transcriber.peek(item.audio)
+        except Exception:
+            log.debug("early look failed", exc_info=True)
+            return
+        if strip_wake(text)[0]:  # only shows it was heard: the whole sentence decides
+            self._woken = item.number
+            self._notice("wake")
+
+    def _notice(self, kind: str) -> None:
+        if self._on_notice is not None:
+            self._safe(self._on_notice, kind)
+
+    def _missed(self, why: str, *, woken: bool = False) -> None:
+        log.info("missed something said: %s", why)
+        if self._on_cpu():
+            self._notice("behind_wake" if woken else "behind")
+
+    def _take_next(self, waiting: list[_Captured | _Early]) -> _Captured | _Early:
+        """The one to transcribe now. In turn, except on a CPU that has fallen behind: a
+        short one (it may be "stop") goes first and the oldest long talk is given up."""
+        if len(waiting) > 1 and self._on_cpu() and any(isinstance(i, _Captured) for i in waiting):
+            waiting[:] = [i for i in waiting if not isinstance(i, _Early)]
+            long = [i for i in waiting if isinstance(i, _Captured) and i.long
+                    and i.number != self._woken]
+            for old in long[:-MAX_WAITING_LONG]:
+                del waiting[next(i for i, item in enumerate(waiting) if item is old)]
+                with self._lock:
+                    self._pending = max(0, self._pending - 1)
+                self._missed("too much waiting")
+            for i, item in enumerate(waiting):
+                if isinstance(item, _Captured) and not item.long:
+                    return waiting.pop(i)
+        return waiting.pop(0)
+
+    def _stt_loop(self, stt_q: queue.Queue[_Captured | _Early | None]) -> None:
         # stt_q is this start()'s own queue: once it is replaced, this worker is done.
+        waiting: list[_Captured | _Early] = []
         while True:
-            item = stt_q.get()
-            if item is None or not self._running or stt_q is not self._stt_q:
+            arrived = [] if waiting else [stt_q.get()]
+            while not stt_q.empty():
+                with contextlib.suppress(queue.Empty):
+                    arrived.append(stt_q.get_nowait())
+            if any(i is None for i in arrived) or not self._running or stt_q is not self._stt_q:
                 return
+            waiting += [i for i in arrived if i is not None]
+            item = self._take_next(waiting)
+            if isinstance(item, _Early):
+                self._handle_early(item)
+                continue
             try:
                 self._handle_utterance(item)
                 self._stt_failures = 0
@@ -344,12 +435,16 @@ class VoiceSession:
         self._refresh_state()
         # Anything said during warm-up, or left waiting, would act as if said just now.
         # (Age counts from the end, so a long sentence isn't stale for being long.)
-        if (
-            not getattr(self._transcriber, "ready", True)
-            or (self._ready_at is not None and item.started_at < self._ready_at)
-            or self._clock() - item.ended_at > MAX_UTTERANCE_AGE_S
+        if not getattr(self._transcriber, "ready", True) or (
+            self._ready_at is not None and item.started_at < self._ready_at
         ):
-            log.debug("dropped speech captured during warm-up or too long ago")
+            log.info("missed something said: the speech model was still loading")
+            self._notice("loading")
+            return
+        # One already seen to start "Hey Claude" keeps the longer limit below.
+        woken = bool(item.number) and item.number == self._woken
+        if not woken and self._clock() - item.ended_at > MAX_UTTERANCE_AGE_S:
+            self._missed("it waited too long")
             return
         text = self._transcriber.transcribe(item.audio)
         if not text or item.generation != self._generation:
@@ -358,7 +453,7 @@ class VoiceSession:
         halts = kind in (IntentKind.STOP, IntentKind.PAUSE)
         ends = halts or kind in (IntentKind.DECLINE, IntentKind.MUTE)  # never too late to end
         if not ends and self._clock() - item.ended_at > MAX_DELIVERY_AGE_S:
-            log.debug("dropped speech that took too long to transcribe")
+            self._missed("transcribing took too long", woken=woken)
             return
         speaker = self._speaker
         # Echo window counts back from when the words were captured, however long

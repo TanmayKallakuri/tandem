@@ -4,7 +4,13 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from tandem.voice.stt import Transcriber, clean_transcript, resolve_device
+from tandem.voice.stt import (
+    CPU_WINDOW_S,
+    Transcriber,
+    clean_transcript,
+    fit_window,
+    resolve_device,
+)
 
 
 @pytest.mark.parametrize(
@@ -164,3 +170,36 @@ PROMPT = ("Outlook, Paint, Photos, Visual Studio Code. "
 def test_prompt_echo_is_dropped(heard, dropped):
     t = Transcriber(device="cpu", model_factory=lambda *_: FakeModel(heard), vocabulary=PROMPT)
     assert (t.transcribe(np.zeros(32000, dtype=np.float32)) == "") is dropped
+
+
+def test_window_is_cut_only_when_the_sound_fits():
+    padded = np.zeros((80, 3000), dtype=np.float32)
+    padded[:, :400] = 1.0
+    assert fit_window(padded, CPU_WINDOW_S).shape == (80, 1500)
+    assert fit_window(padded, 5).shape == (80, 500)
+    padded[:, :1450] = 1.0  # too close to the edge of 15 s: the whole 30 s
+    assert fit_window(padded, CPU_WINDOW_S).shape == (80, 3000)
+
+
+def test_cpu_limits_retries_and_gpu_keeps_the_defaults():
+    for device, expected in (("cpu", (0.0, 0.4)), ("cuda", None)):
+        model = FakeModel("open notepad")
+        t = Transcriber(device=device, model_factory=lambda *_, m=model: m, warm_up=False)
+        t.transcribe(np.zeros(16000, dtype=np.float32))
+        assert model.kwargs.get("temperature") == expected
+
+
+def test_early_look_never_waits_and_is_cpu_only():
+    audio = np.zeros(16000, dtype=np.float32)
+    model = FakeModel("Hey Claude, open")
+    t = Transcriber(device="cpu", model_factory=lambda *_: model, warm_up=False)
+    assert t.peek(audio) == ""  # not loaded yet
+    t.start()
+    assert t.wait_ready(2)
+    assert t.peek(audio) == "Hey Claude, open"
+    assert model.window_s == CPU_WINDOW_S  # put back for the real transcription
+    with t._run_lock:
+        assert t.peek(audio) == ""
+    gpu = Transcriber(device="cuda", model_factory=lambda *_: FakeModel("x"), warm_up=False)
+    gpu.start()
+    assert gpu.wait_ready(2) and gpu.peek(audio) == ""
