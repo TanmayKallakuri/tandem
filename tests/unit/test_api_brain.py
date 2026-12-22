@@ -526,6 +526,38 @@ async def test_a_streamed_wait_at_the_end_is_not_waited_out() -> None:
     assert "2 wait step(s) were skipped" in str(env.requests[-1]["messages"])
 
 
+async def test_taking_over_before_a_skipped_wait_still_counts() -> None:
+    env = real_env([])
+    _waits(env)
+    env.driver.on_call = lambda name: env.control.takeover("mouse")  # as the last step runs
+    env.client.messages.scripts.append(turn(e_tool(
+        0, "t1", "act", ['{"frame": 1, "actions": ["key Return", "wait 2"], "done": "Sent"}']),
+        stop="tool_use"))
+    env.client.messages.scripts.append(turn(e_text(0, "ok"), stop="end_turn"))
+    task = asyncio.ensure_future(env.brain.run_task("x"))
+    await asyncio.sleep(0.6)
+    assert not task.done() and len(env.requests) == 1  # waits for them to hand back
+    env.control.resume()
+    await asyncio.wait_for(task, 5)
+    assert "took control" in str(env.requests[1]["messages"][-1])
+
+
+async def test_skipped_waits_are_not_reported_as_steps_that_ran() -> None:
+    env = real_env([])
+    _waits(env)
+
+    def boom() -> None:
+        raise status_error(anthropic.InternalServerError, 529)
+
+    env.client.messages.scripts.append([
+        e_start(), *e_tool(0, "t1", "act",
+                           ['{"frame": 1, "actions": ["key Return", "wait 2"]}']), 0.2, boom])
+    res = await env.brain.run_task("x")
+    assert not res.ok
+    note = env.brain._notes[-1]
+    assert "key 'Return'" in note and "wait" not in note.split("repeating any of them.")[1]
+
+
 async def test_a_streamed_wait_with_a_step_after_it_is_kept() -> None:
     env = real_env([])
     took = await _timed_batch(

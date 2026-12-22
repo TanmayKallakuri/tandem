@@ -462,9 +462,6 @@ class StreamedAct:
                     return BatchOutcome("interrupted", "The batch was cut off.", done)
                 if item is _END:
                     return executor_mod.completed(done, skipped)
-                if isinstance(item, Action) and item.name == "wait" and self._ends_after(i):
-                    skipped.append(item)
-                    continue
                 if isinstance(item, _Bad):
                     ran = (f"steps 0..{i - 1} had already run and the rest were skipped"
                            if i else "nothing was run")
@@ -472,6 +469,9 @@ class StreamedAct:
                         "failed", f"Step {item.index} was invalid ({item.why}); {ran}.", done)
                 if control.halt.is_set() or control.epoch != epoch:
                     return ex._halted(done, i, max(len(self.raw_items), i + 1))  # type: ignore[no-any-return]
+                if item.name == "wait" and self._ends_after(i):
+                    skipped.append(item)
+                    continue
                 self.under_way = (i, item)
                 outcome = await ex._run_step(cited.frame, i, item, done,
                                              cut_off=lambda: self.cancelled,
@@ -751,14 +751,15 @@ class ApiBrain(Brain):
         """Keep a record of streamed steps whose result never made it into history. Returns a
         sentence for the user, or "" if nothing ran."""
         sa, self._live = self._live, None
-        if sa is None or not sa.done_steps:
+        ran = [r for r in sa.done_steps if r.detail != executor_mod.SKIPPED] if sa else []
+        if not ran:
             return ""
         lines = [f"- {r.action.describe()}: {'ok' if r.ok else 'FAILED'} - {r.detail}"
-                 for r in sa.done_steps]
+                 for r in ran]
         self._notes.append("\n".join([
             f"(Note from tandem, not from the user: {why}. These steps had already run. Check "
             "the screen before repeating any of them.", *lines]) + ")")
-        n = sum(r.ok or r.detail == MAYBE_RAN for r in sa.done_steps)
+        n = sum(r.ok or r.detail == MAYBE_RAN for r in ran)
         if not n:
             return ""
         return f" {n} step{'' if n == 1 else 's'} had already run, so check the screen first."

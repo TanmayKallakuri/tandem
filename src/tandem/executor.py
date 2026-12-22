@@ -104,11 +104,13 @@ def _inside(p: Point, r: Rect) -> bool:
     return r[0] <= p[0] < r[2] and r[1] <= p[1] < r[3]
 
 
+SKIPPED = "skipped: tandem waits for the screen to settle after every act"
+
+
 def completed(done: list[StepResult], waits: list[Action]) -> BatchOutcome:
     """The outcome of a batch that ran, except for ``waits`` at its very end."""
     for step in waits:
-        done.append(StepResult(len(done), step, True, "skipped: tandem waits for the screen to "
-                                                      "settle after every act"))
+        done.append(StepResult(len(done), step, True, SKIPPED))
     note = f" (the last {len(waits)} wait step(s) were skipped)" if waits else ""
     return BatchOutcome("completed", f"All {len(done)} steps ran.{note}", done)
 
