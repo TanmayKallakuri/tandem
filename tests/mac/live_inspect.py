@@ -389,7 +389,9 @@ class Tryout:
                          if self.module.process_name_for(w.pid) == name]
                 say("skip", f"{asker} didn't take the keyboard: {focused}, its windows {shown}")
                 return
-            front, number = self.work(insp.foreground), self.work(insp.foreground_hwnd)
+            # While it opens, the window behind it may still count as the one in front.
+            front = self.until(insp.foreground, lambda f: f.process_name == name, 2)
+            number = self.work(insp.foreground_hwnd)
             check(front.process_name == name and number not in (0, before),
                   f"macOS asks: {front}, number {number}, before {before}")
             outline = self.work(self.outline)
