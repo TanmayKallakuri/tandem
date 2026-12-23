@@ -14,6 +14,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+import yaml
 
 import tandem
 
@@ -65,8 +66,10 @@ def test_the_mac_lock_has_a_checksum_for_everything_on_the_list(packaging: Any) 
     bare = "\n".join(line.partition("--hash")[0] for line in lines)
     for machine in ("arm64", "x86_64"):
         assert contents.pinned(bare, machine) == contents.pinned(REQUIREMENTS, machine)
-    workflow = (REPO / ".github" / "workflows" / "mac.yml").read_text("utf-8")
-    assert "--require-hashes --only-binary :all: -r packaging/mac/lock.txt" in workflow
+    workflow = yaml.safe_load((REPO / ".github" / "workflows" / "mac.yml").read_text("utf-8"))
+    commands = [step.get("run", "") for step in workflow["jobs"]["mac"]["steps"]]
+    assert any("--require-hashes --only-binary :all: -r packaging/mac/lock.txt" in c
+               for c in commands)
 
 
 def test_the_mac_list_covers_what_a_mac_needs(packaging: Any) -> None:
