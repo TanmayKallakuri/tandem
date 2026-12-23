@@ -53,7 +53,8 @@ def missing(lines: list[str], needs: list[list[str]], machine: str) -> set[str]:
            "platform_machine": machine, "python_version": "3.13", "python_full_version": "3.13.17",
            "implementation_name": "cpython", "platform_python_implementation": "CPython",
            "platform_release": "24.0.0", "extra": ""}
-    pins = [(Requirement(line.partition("#")[0]), wants) for line, wants in zip(lines, needs, strict=True)]
+    pins = [(Requirement(line.partition("#")[0]), wants)
+            for line, wants in zip(lines, needs, strict=True)]
     here = {canonicalize_name(pin.name): (str(pin.specifier)[2:], wants) for pin, wants in pins
             if pin.marker is None or pin.marker.evaluate(mac)}
     lacking = set()
