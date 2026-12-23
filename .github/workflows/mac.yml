@@ -1,0 +1,47 @@
+# Runs one command on a Mac: the tests, a try-out, or the build of the app. Only people who can
+# write to this repository can start it. Whatever the command leaves in out/ is attached.
+name: mac
+run-name: ${{ inputs.name }}
+on:
+  workflow_dispatch:
+    inputs:
+      run:
+        description: Command to run, from the top folder
+        required: true
+      patch:
+        description: Changes to lay over the checkout first (base64 of a .tar.gz)
+        default: ""
+      name:
+        description: What to call this run
+        default: mac
+      machine:
+        description: Which Mac
+        default: macos-15
+permissions:
+  contents: read
+jobs:
+  mac:
+    runs-on: ${{ inputs.machine }}
+    timeout-minutes: 60
+    steps:
+      # The run is public: no secrets, and everything attached comes from this throw-away machine.
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Lay the changes over it
+        run: python packaging/mac/lay_over.py
+      - name: Install what tandem needs
+        run: python -m pip install --quiet --disable-pip-version-check -r packaging/mac/requirements.txt
+      - name: Run
+        env:
+          COMMAND: ${{ inputs.run }}
+        run: mkdir -p out && bash -eo pipefail -c "$COMMAND"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: out
+          path: out
+          if-no-files-found: ignore
