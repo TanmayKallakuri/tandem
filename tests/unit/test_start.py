@@ -11,6 +11,7 @@ import pytest
 
 from tandem import onboarding, sdk
 from tandem.api_brain import friendly_error
+from tandem.names import pick
 
 SLOW = ("anthropic", "pydantic", "httpx", "httpx2", "numpy", "faster_whisper", "ctranslate2",
         "onnxruntime", "sounddevice", "dxcam")
@@ -65,7 +66,7 @@ async def test_a_library_that_cannot_be_loaded_is_reported_to_whoever_needs_it(
     assert not sdk._loaded.is_set()
     # ...and nobody tries to load it again just to say so
     monkeypatch.setitem(sys.modules, "anthropic", None)
-    assert "open its installer again" in friendly_error(raised.value)
+    assert pick("open its installer again", "download it again") in friendly_error(raised.value)
     assert await onboarding.check_key("sk-ant-example") is onboarding.KeyCheck.FAILED
 
 

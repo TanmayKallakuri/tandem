@@ -70,6 +70,9 @@ def check_locked(project: dict, base: str, gpu: str) -> None:
                           (project["optional-dependencies"]["gpu"], gpu)):
         locked = dict(line.split(" ")[0].split("==") for line in lines.splitlines())
         for need in wanted:
+            need, _, marker = need.partition(";")
+            if "darwin" in marker:  # the Mac's: packaging/mac/requirements.txt
+                continue
             name, _, version = need.partition("==")
             name = re.split(r"[<>=~!\[; ]", name)[0].lower()
             if name not in locked or (version and locked[name] != version):

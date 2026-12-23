@@ -1,7 +1,8 @@
-"""Speech output through the built-in Windows voice (SAPI) on a dedicated STA thread.
+"""Speech output through the system's own voice: SAPI on Windows, ``say`` on a Mac.
 
-All COM calls happen on the worker thread; public methods only enqueue commands and flip
-flags, so they are safe (and fast) from any thread. ``stop()`` purges within ~one poll tick.
+The engine lives on a worker thread (SAPI wants one COM apartment); public methods only
+enqueue commands and flip flags, so they are safe (and fast) from any thread. ``stop()``
+purges within ~one poll tick.
 """
 
 from __future__ import annotations
@@ -13,8 +14,9 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Protocol
 
+from tandem.names import MAC
 from tandem.voice.wake import strip_wake
 
 log = logging.getLogger("tandem.voice.tts")
@@ -100,6 +102,11 @@ def _pick_voice(voice: Any, name: str) -> None:
 
 def synthesize_to_wav(text: str, path: str, voice_name: str = "", rate: int = 0) -> None:
     """Render ``text`` to a 16 kHz mono WAV synchronously (no audio is played)."""
+    if MAC:
+        from tandem.mac.speech import synthesize_to_wav as say_to_wav
+
+        say_to_wav(text, path, voice_name, rate)
+        return
     import comtypes
     import comtypes.client
 
@@ -116,6 +123,55 @@ def synthesize_to_wav(text: str, path: str, voice_name: str = "", rate: int = 0)
         stream.Close()
     finally:
         comtypes.CoUninitialize()
+
+
+class _Engine(Protocol):
+    """A system voice, used from the speaker's thread only."""
+
+    def speak(self, text: str) -> None: ...  # after whatever is being said
+
+    def stop(self) -> None: ...
+
+    def finished(self) -> bool: ...
+
+    def close(self) -> None: ...
+
+
+class _Sapi:
+    def __init__(self, voice_name: str, rate: int) -> None:
+        import comtypes
+        import comtypes.client
+
+        comtypes.CoInitialize()
+        try:
+            self._voice = comtypes.client.CreateObject("SAPI.SpVoice")
+            _pick_voice(self._voice, voice_name)
+            self._voice.Rate = rate
+        except Exception:
+            comtypes.CoUninitialize()
+            raise
+
+    def speak(self, text: str) -> None:
+        self._voice.Speak(text, SVSF_ASYNC)
+
+    def stop(self) -> None:
+        self._voice.Speak("", SVSF_ASYNC | SVSF_PURGE_BEFORE_SPEAK)
+
+    def finished(self) -> bool:
+        return bool(self._voice.WaitUntilDone(0))
+
+    def close(self) -> None:
+        import comtypes
+
+        comtypes.CoUninitialize()
+
+
+def _open_engine(voice_name: str, rate: int) -> _Engine:
+    if MAC:
+        from tandem.mac.speech import SayEngine
+
+        return SayEngine(voice_name, rate)
+    return _Sapi(voice_name, rate)
 
 
 class Speaker:
@@ -141,6 +197,10 @@ class Speaker:
     @property
     def is_speaking(self) -> bool:
         return self._speaking
+
+    def prepare(self) -> None:
+        """Open the voice now, on its thread: on a Mac the first time takes seconds."""
+        self._ensure_thread()
 
     def speak(self, text: str) -> None:
         text = text.strip()
@@ -196,7 +256,7 @@ class Speaker:
 
     def _ensure_thread(self) -> None:
         if self._thread is None:
-            self._thread = threading.Thread(target=self._run, name="tandem-sapi", daemon=True)
+            self._thread = threading.Thread(target=self._run, name="tandem-speech", daemon=True)
             self._thread.start()
 
     def _mark_done(self) -> None:
@@ -208,19 +268,12 @@ class Speaker:
                     h.done_t = now
 
     def _run(self) -> None:
-        import comtypes
-        import comtypes.client
-
-        comtypes.CoInitialize()
         try:
-            voice = comtypes.client.CreateObject("SAPI.SpVoice")
-            _pick_voice(voice, self._voice_name)
-            voice.Rate = self._rate
+            engine = _open_engine(self._voice_name, self._rate)
         except Exception as e:
             self.error = f"{type(e).__name__}: {e}"
-            log.error("SAPI unavailable: %s", self.error)
+            log.error("speech unavailable: %s", self.error)
             self._mark_done()
-            comtypes.CoUninitialize()
             return
         active = False
         try:
@@ -233,17 +286,17 @@ class Speaker:
                     break
                 try:
                     if cmd == "speak":
-                        voice.Speak(arg, SVSF_ASYNC)
+                        engine.speak(arg)
                         active = True
                     elif cmd == "stop":
-                        voice.Speak("", SVSF_ASYNC | SVSF_PURGE_BEFORE_SPEAK)
+                        engine.stop()
                         active = False
-                    if active and voice.WaitUntilDone(0) and self._q.empty():
+                    if active and engine.finished() and self._q.empty():
                         active = False
                         self._mark_done()
                 except Exception:
-                    log.exception("SAPI call failed")
+                    log.exception("speech call failed")
                     active = False
                     self._mark_done()
         finally:
-            comtypes.CoUninitialize()
+            engine.close()

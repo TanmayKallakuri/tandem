@@ -57,13 +57,14 @@ from typing import TYPE_CHECKING, Any
 
 from . import actions as act
 from . import executor as executor_mod
-from . import pick, sdk
+from . import names, pick, sdk
 from .brain import (
     FINISHED_MSG,
     LOOK_FIRST,
     REMEMBER_HELP,
     STOPPED,
     TOOL_NAMES,
+    TREE,
     Brain,
     FrameMeta,
     TaskResult,
@@ -153,7 +154,7 @@ def tool_definitions(*, hand_over: bool = False) -> list[dict[str, Any]]:
         {"name": "act",
          "description": "Run steps in order on the desktop, then return per-step results and "
                         "a fresh screenshot. Each step is a compact line ('click 640,400', "
-                        "'type hello', 'key ctrl+s', 'scroll down 3 at 640,400', 'wait 0.5') "
+                        f"'type hello', 'key {act.SAVE}', 'scroll down 3 at 640,400', 'wait 0.5') "
                         "or a computer-use action object. 'type TEXT' is literal (no "
                         "escapes); for line breaks use the object form {\"action\": \"type\", "
                         "\"text\": \"a\\nb\"}. Coordinates are pixels of the cited frame. Use "
@@ -184,7 +185,7 @@ def tool_definitions(*, hand_over: bool = False) -> list[dict[str, Any]]:
                                                                    "pixels"}},
                           "required": ["frame", "region"]}},
         {"name": "inspect",
-         "description": "UI Automation: with a point, what is exactly there; without, a list "
+         "description": f"{TREE}: with a point, what is exactly there; without, a list "
                         "of the front window's interactive elements with centres in frame "
                         "pixels.",
          "input_schema": {"type": "object",
@@ -1589,7 +1590,8 @@ def friendly_error(exc: BaseException) -> str:
     if isinstance(exc, sdk.LoadError):
         log.error("%s", exc)
         return ("Part of tandem couldn't be loaded. Quit tandem and start it again. If that "
-                "doesn't help, open its installer again to repair it.")
+                "doesn't help, " + names.pick("open its installer again to repair it.",
+                                              "download it again and replace the app."))
     import anthropic
 
     if isinstance(exc, anthropic.APIConnectionError):  # first: renewing a login raises both
@@ -1602,8 +1604,9 @@ def friendly_error(exc: BaseException) -> str:
     if isinstance(exc, (anthropic.AuthenticationError, MissingKeyError,
                         anthropic.CredentialsError, anthropic.WorkloadIdentityError)):
         return ("Claude didn't accept tandem's login or API key; a login runs out after some "
-                "weeks. Right-click tandem's icon next to the clock and choose Setup to "
-                "renew it.")
+                "weeks. " + names.pick("Right-click tandem's icon next to the clock",
+                                       "Click tandem's icon in the menu bar")
+                + " and choose Setup to renew it.")
     if isinstance(exc, anthropic.PermissionDeniedError):
         return "Your Anthropic account isn't allowed to use this model."
     if isinstance(exc, anthropic.APIStatusError):

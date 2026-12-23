@@ -13,10 +13,25 @@ import logging
 import os
 import sys
 import time
+from collections.abc import Callable
 from dataclasses import replace
 
 from . import __version__
 from .config import SPEED_NAMES, ConfigError, data_dir, load
+from .names import COMPUTER, KEY_STORE, MAC, SYSTEM, TRAY, pick
+
+
+def _doctor_permissions(line: Callable[[bool, str, str], None]) -> None:
+    from .mac import permissions
+
+    print("  Run from Terminal, this shows what Terminal is allowed, not tandem.")
+    for which in permissions.Permission:
+        needed = which in permissions.NEEDED
+        if permissions.granted(which):
+            line(True, permissions.pane_name(which), "allowed")
+        else:
+            line(not needed, permissions.pane_name(which),
+                 "not allowed: open tandem's Setup" if needed else "not allowed (only for voice)")
 
 
 def _doctor(with_claude: bool) -> int:
@@ -33,6 +48,8 @@ def _doctor(with_claude: bool) -> int:
     cfg = load()
     print(f"tandem {__version__} · speed {SPEED_NAMES[cfg.speed].lower()} "
           f"({'starts with ' if cfg.speed == 'auto' else ''}{cfg.model}, effort {cfg.effort})")
+    if MAC:
+        _doctor_permissions(line)
     screen = Screen(max_edge=cfg.max_image_edge, jpeg_quality=cfg.jpeg_quality)
     mons = screen.monitors()
     line(bool(mons), "monitors",
@@ -44,11 +61,12 @@ def _doctor(with_claude: bool) -> int:
              f"{f.width}x{f.height} frame, {len(f.jpeg) // 1024} KB, "
              f"{(time.perf_counter() - t) * 1000:.0f} ms")
     except Exception as exc:
-        line(False, "capture", f"{exc} (is the screen locked?)")
+        why = pick("is the screen locked?", "is Screen Recording allowed, the screen unlocked?")
+        line(False, "capture", f"{exc} ({why})")
     insp = ScreenInspector()
     try:
         fg = insp.foreground()
-        line(bool(fg.process_name), "UI Automation",
+        line(bool(fg.process_name), pick("UI Automation", "front window"),
              f"front window {fg.window_title[:50]!r} ({fg.process_name or 'unknown'})")
     finally:
         insp.close()
@@ -63,7 +81,13 @@ def _doctor(with_claude: bool) -> int:
             what, found = "login", asyncio.run(check_login())
         elif key := credentials.load_api_key(allow_env=cfg.backend == "api"):
             found = asyncio.run(check_key(key))
+        asking = False
+        if MAC and found is None:
+            from .mac.credentials import when_answered
+
+            asking = when_answered(lambda: None)
         line(found is KeyCheck.OK, "Claude",
+             "macOS is asking whether tandem may use your API key; answer that first" if asking else
              "not connected yet; run tandem login or tandem set-api-key" if found is None else
              f"your {what} works" if found is KeyCheck.OK else f"{what} {found.value}")
     elif with_claude:
@@ -119,8 +143,8 @@ def _install_crash_reporting(logdir) -> None:  # type: ignore[no-untyped-def]
     sys.excepthook = lambda t, v, tb: root.critical("uncaught error", exc_info=(t, v, tb))
 
 
-ONLY_HERE = ("Anthropic couldn't be told, so the login is deleted on this PC but may stay valid "
-             "there until it runs out.")
+ONLY_HERE = (f"Anthropic couldn't be told, so the login is deleted on this {COMPUTER} but may "
+             "stay valid there until it runs out.")
 
 
 def _other_choice(wanted: str) -> str:
@@ -158,7 +182,7 @@ def _set_api_key(*, remove: bool) -> int:
         print(f"The key was rejected: {type(exc).__name__}. Nothing was stored.")
         return 1
     if not credentials.store_key(key):
-        print("Couldn't write to Windows Credential Manager.")
+        print(f"Couldn't write to {KEY_STORE}.")
         return 1
     if other := _other_choice("key"):
         print(f"Stored. {other}")
@@ -230,7 +254,10 @@ def _login(*, remove: bool) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(prog="tandem", description=__doc__,
+    about = __doc__ or ""
+    if MAC:
+        about = about.replace("tray app", "menu bar app").replace("UI Automation", "Accessibility")
+    ap = argparse.ArgumentParser(prog="tandem", description=about,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--version", action="version", version=f"tandem {__version__}")
     ap.add_argument("-v", "--verbose", action="store_true",
@@ -238,7 +265,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--voice", action="store_true",
                     help="start in voice conversation mode (always listening)")
     ap.add_argument("--at-login", action="store_true",
-                    help="start quietly; Windows uses this when you let it start tandem")
+                    help=f"start quietly; {SYSTEM} uses this when you let it start tandem")
     sub = ap.add_subparsers(dest="cmd")
     run = sub.add_parser("run", help="do one task now, then exit")
     run.add_argument("task")
@@ -248,14 +275,16 @@ def main(argv: list[str] | None = None) -> int:
                      help="show what Claude would do without touching anything")
     run.add_argument("--stay", action="store_true", help="keep running after the task")
     key = sub.add_parser("set-api-key",
-                         help="store your Anthropic API key in Windows Credential Manager")
+                         help=f"store your Anthropic API key in {KEY_STORE}")
     key.add_argument("--remove", action="store_true", help="delete the stored key")
     login = sub.add_parser("login", help="log in to your Claude Console account in the browser")
     login.add_argument("--remove", action="store_true", help="log out")
     sub.add_parser("setup", help="start tandem and open the setup window "
-                                 "(also in the tray menu)")
+                                 f"(also in the {TRAY} menu)")
     doc = sub.add_parser("doctor", help="check that everything works")
     doc.add_argument("--claude", action="store_true", help="also send Claude a one-word prompt")
+    if MAC:  # older Finder launches add a process serial number
+        argv = [a for a in (sys.argv[1:] if argv is None else argv) if not a.startswith("-psn_")]
     args = ap.parse_args(argv)
     for stream in (sys.stdout, sys.stderr):
         reconfigure = getattr(stream, "reconfigure", None)
@@ -300,7 +329,12 @@ def main(argv: list[str] | None = None) -> int:
         if args.dry_run:
             cfg = replace(cfg, dry_run=True)
         return run_app(cfg, task=args.task, exit_when_done=not args.stay)
-    return run_app(cfg, setup=args.cmd == "setup", greet=not args.at_login)
+    quiet = args.at_login
+    if MAC and not quiet:  # macOS starts a login item with no arguments of its own
+        from .mac import autostart as login_item
+
+        quiet = login_item.launched_at_login()
+    return run_app(cfg, setup=args.cmd == "setup", greet=not quiet)
 
 
 if __name__ == "__main__":

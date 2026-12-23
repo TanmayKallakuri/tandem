@@ -9,7 +9,8 @@ running down when Claude will continue on its own.
 Never takes focus (Qt.WindowDoesNotAcceptFocus + WS_EX_NOACTIVATE) but is clickable,
 and is excluded from screen capture so Claude never sees it. The window is a fixed
 transparent canvas; the card is painted inside it so it can change shape smoothly, and
-fully transparent pixels let clicks fall through to whatever is underneath.
+fully transparent pixels let clicks fall through to whatever is underneath (on a Mac
+``hover.PointerWatch`` sees to that).
 
 GUI thread only, except where noted; ``bridge.QtSurface`` does the marshalling.
 """
@@ -44,8 +45,10 @@ from PySide6.QtWidgets import QWidget
 
 from tandem.contracts import Point, Rect, SessionState, Verdict
 from tandem.host import native
+from tandem.names import MAC
 from tandem.ui import theme, wording
-from tandem.ui.dpi import ScreenMap, contains_point
+from tandem.ui.dpi import ScreenMap, contains_point, scale_of
+from tandem.ui.hover import PointerWatch
 from tandem.ui.paint import capsule_outline, soft_shadow, tandem_mark
 from tandem.ui.reviewer import Countdown
 from tandem.ui.wording import ReviewCard
@@ -130,6 +133,7 @@ class Pill(QWidget):
         super().__init__(None, _flags())
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self.setAttribute(Qt.WidgetAttribute.WA_MacAlwaysShowToolWindow)
         self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setMouseTracking(True)
@@ -139,6 +143,7 @@ class Pill(QWidget):
 
         self._want_excluded = exclude_from_capture and not native.capturable_requested()
         self.capture_excluded = False
+        self._under_composer = False
         self._map: ScreenMap | None = None
         self._qscreen: QScreen | None = None
         self._dock: Dock = "bottom"
@@ -171,6 +176,10 @@ class Pill(QWidget):
         self._pressed: str | None = None
         self._card_hovered = False
 
+        self._watch = PointerWatch(self, self.card_rect, at=self._pointer_at,
+                                   left=self._pointer_left)
+        self._watch.changed.connect(self.geometry_changed)
+
         self._last_breath_paint = 0.0
         self._frame = QTimer(self)
         self._frame.setInterval(16)
@@ -193,14 +202,23 @@ class Pill(QWidget):
 
     def _apply_native(self) -> None:
         hwnd = int(self.winId())
-        native.add_ex_style(hwnd, native.WS_EX_NOACTIVATE | native.WS_EX_TOOLWINDOW)
+        native.add_ex_style(hwnd, native.WS_EX_NOACTIVATE | native.WS_EX_TOOLWINDOW,
+                            remove=native.WS_EX_TOPMOST if self._under_composer else 0)
         if self._want_excluded:
             self.capture_excluded = native.exclude_from_capture(hwnd)
+
+    def go_under_composer(self, under: bool) -> None:
+        """On a Mac the pill is higher up than the composer, and a card on it would cover the
+        text box. On Windows the last one raised is in front, which is the composer."""
+        if MAC and under != self._under_composer:
+            self._under_composer = under
+            self._apply_native()
 
     def showEvent(self, event: QShowEvent) -> None:
         super().showEvent(event)
         self._apply_native()
         native.raise_topmost(int(self.winId()))
+        self._watch.start()
         self.geometry_changed.emit()
 
     # ------------------------------------------------------------------ placement
@@ -255,7 +273,9 @@ class Pill(QWidget):
             return None
         local = self.card_rect().united(self.card_rect(target=True)).adjusted(
             -PROTECT_SLACK, -PROTECT_SLACK, PROTECT_SLACK, PROTECT_SLACK)
-        dpr = self.devicePixelRatioF() or 1.0
+        if self._watch.takes_clicks:
+            local = QRectF(self.rect())
+        dpr = scale_of(self)
         win = native.window_rect(int(self.winId()))
         if win is not None:
             ox, oy = win[0], win[1]
@@ -542,22 +562,28 @@ class Pill(QWidget):
                 return b
         return None
 
-    def mouseMoveEvent(self, event: QMouseEvent) -> None:
-        b = self._button_at(event.position())
+    def _pointer_at(self, pos: QPointF) -> None:
+        b = self._button_at(pos)
         hover = b.id if b else None
         if hover != self._hover:
             self._hover = hover
             self.update()
-        self._set_card_hover(self.card_rect().contains(event.position()))
+        self._set_card_hover(self.card_rect().contains(pos))
+
+    def _pointer_left(self) -> None:
+        self._hover = None
+        self._pressed = None
+        self._set_card_hover(False)
+        self.update()
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        self._pointer_at(event.position())
 
     def enterEvent(self, event: QEnterEvent) -> None:
         self._set_card_hover(self.card_rect().contains(event.position()))
 
     def leaveEvent(self, event: object) -> None:
-        self._hover = None
-        self._pressed = None
-        self._set_card_hover(False)
-        self.update()
+        self._pointer_left()
 
     def _set_card_hover(self, inside: bool) -> None:
         if inside == self._card_hovered:

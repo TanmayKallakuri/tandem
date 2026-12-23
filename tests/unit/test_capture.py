@@ -9,6 +9,8 @@ from PIL import Image, ImageDraw
 from tandem.capture import MssScreen, difference, signature_of
 from tandem.contracts import MonitorInfo
 
+from .marks import windows_only
+
 PRIMARY = MonitorInfo(1, 0, 0, 2560, 1600, True)
 NEG = MonitorInfo(2, -2560, -200, 2560, 1600, False)
 
@@ -354,6 +356,7 @@ def test_backend_auto_picks_dxcam_when_importable(monkeypatch: pytest.MonkeyPatc
     assert MssScreen(backend="mss").backend == "mss"
 
 
+@windows_only
 def test_dxcam_frame_is_rgb_and_full_rgb_matches() -> None:
     cam = _FakeCam([_arr(SMALL, 77)])
     scr, _ = _screen_with_cam(cam)
@@ -362,6 +365,7 @@ def test_dxcam_frame_is_rgb_and_full_rgb_matches() -> None:
     assert (f.width, f.height) == (200, 100)
 
 
+@windows_only
 def test_dxcam_error_falls_back_to_mss_permanently(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -384,6 +388,7 @@ def test_dxcam_error_falls_back_to_mss_permanently(
     assert sum("falling back to mss" in r.message for r in caplog.records) == 1
 
 
+@windows_only
 def test_dxcam_none_reuses_last_frame_and_counts_as_unchanged() -> None:
     cam = _FakeCam([_arr(SMALL, 10), None, None, None, None, None, None])
     scr, t = _screen_with_cam(cam)
@@ -399,6 +404,7 @@ def test_dxcam_none_reuses_last_frame_and_counts_as_unchanged() -> None:
     assert cam.n >= 3  # at least two grabs inside wait_settled
 
 
+@windows_only
 def test_dxcam_wait_settled_detects_change_then_settles() -> None:
     cam = _FakeCam([_arr(SMALL, 0), _arr(SMALL, 255), None, None, None, None, None, None])
     scr, _ = _screen_with_cam(cam)
@@ -419,6 +425,7 @@ def _mss_counter(scr: MssScreen, colour: tuple[int, int, int] = (5, 6, 7)) -> li
     return calls
 
 
+@windows_only
 def test_dxcam_first_none_uses_one_off_mss_and_keeps_backend() -> None:
     cam = _FakeCam([None])
     scr, _ = _screen_with_cam(cam)
@@ -430,6 +437,7 @@ def test_dxcam_first_none_uses_one_off_mss_and_keeps_backend() -> None:
     assert f1.full_rgb == f2.full_rgb == bytes([5, 6, 7]) * (200 * 100)
 
 
+@windows_only
 def test_dxcam_repeated_none_with_old_frame_forces_mss_grab() -> None:
     cam = _FakeCam([_arr(SMALL, 10), None, None, None])
     scr, t = _screen_with_cam(cam)
@@ -523,6 +531,7 @@ def test_other_dx_errors_not_transient() -> None:
     assert not is_transient_dx_error(_ComErr(0x887A0005))
 
 
+@windows_only
 def test_transient_dx_error_uses_mss_then_retries_dxcam_after_cooldown() -> None:
     cam = _FakeCam([_ComErr(0x80070005), _arr(SMALL, 50)])
     scr, t = _screen_with_cam(cam)
@@ -539,6 +548,7 @@ def test_transient_dx_error_uses_mss_then_retries_dxcam_after_cooldown() -> None
     assert scr._dx_failures == 0
 
 
+@windows_only
 def test_dxcam_dropped_after_five_consecutive_transient_failures() -> None:
     cam = _FakeCam([_ComErr(0x80070005)])
     scr, t = _screen_with_cam(cam)
@@ -552,6 +562,7 @@ def test_dxcam_dropped_after_five_consecutive_transient_failures() -> None:
     assert scr.backend == "mss"
 
 
+@windows_only
 def test_success_resets_the_failure_count() -> None:
     cam = _FakeCam([_ComErr(0x80070005), _ComErr(0x80070005), _arr(SMALL, 9)])
     scr, t = _screen_with_cam(cam)

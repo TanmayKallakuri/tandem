@@ -11,13 +11,17 @@ import math
 from typing import Any, cast
 
 from .contracts import CLICK_NAMES, Action, ActionError, ActionName, Point, ScrollDirection
+from .names import pick
 
 MAX_STEPS = 25
 MAX_TYPE_CHARS = 5000
 MAX_WAIT_S = 30.0
 MODIFIER_NAMES = frozenset(
-    {"shift", "ctrl", "control", "alt", "super", "win", "cmd", "meta", "command"}
+    {"shift", "ctrl", "control", "alt", "option", "super", "win", "cmd", "meta", "command"}
 )
+COMMAND_NAMES = frozenset({"super", "win", "cmd", "meta", "command"})
+_SAME_KEY = {"option": "alt", "command": "cmd"}  # names from a Mac that every driver knows
+SAVE = pick("ctrl+s", "cmd+s")  # a shortcut to show how they are written
 SCROLL_DIRECTIONS = frozenset({"up", "down", "left", "right"})
 
 _ALLOWED_KEYS: dict[str, frozenset[str]] = {
@@ -54,8 +58,9 @@ def _modifiers(index: int, value: Any) -> str | None:
     parts = [p.strip().lower() for p in value.split("+")]
     bad = [p for p in parts if p not in MODIFIER_NAMES]
     if bad:
-        raise ActionError(index, f"unknown modifier(s) {bad}; use shift, ctrl, alt or super")
-    return "+".join(parts)
+        raise ActionError(index, f"unknown modifier(s) {bad}; use "
+                                + pick("shift, ctrl, alt or super", "shift, ctrl, option or cmd"))
+    return "+".join(_SAME_KEY.get(p, p) for p in parts)
 
 
 def _duration(index: int, value: Any, *, required: bool) -> float | None:
@@ -142,7 +147,7 @@ def _compact_to_dict(index: int, step: str) -> dict[str, Any]:
     if verb == "key":
         m = re.fullmatch(r"(\S+)(?:\s+x(\d{1,5}))?", rest, re.I)
         if not m:
-            raise ActionError(index, f"expected 'key ctrl+s [x3]', got {step!r}")
+            raise ActionError(index, f"expected 'key {SAVE} [x3]', got {step!r}")
         out = {"action": "key", "text": m.group(1)}
         if m.group(2):
             out["repeat"] = int(m.group(2))
@@ -216,9 +221,10 @@ def parse_action(index: int, raw: Any) -> Action:
     elif name in ("key", "hold_key"):
         text = raw.get("text")
         if not isinstance(text, str) or not text.strip():
-            raise ActionError(index, f"{name} needs a key like 'Return' or 'ctrl+s' in text")
+            raise ActionError(index, f"{name} needs a key like 'Return' or '{SAVE}' in text")
         if not text.strip().isprintable():  # chr(22) would press Ctrl+V under another name
-            raise ActionError(index, f"{name}: write keys by name, like 'ctrl+v'")
+            raise ActionError(index, f"{name}: write keys by name, like "
+                                     + pick("'ctrl+v'", "'cmd+v'"))
         kw["text"] = text.strip()
         if name == "key":
             repeat = raw.get("repeat", 1)

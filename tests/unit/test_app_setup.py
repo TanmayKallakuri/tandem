@@ -14,6 +14,7 @@ from tandem.config import Config, ConfigError
 from tandem.executor import ExecutorSettings
 from tandem.voice.config import VoiceConfig
 
+from .marks import windows_only
 from .test_app_review import make_app
 
 KEY = "sk-ant-made-up"
@@ -140,6 +141,7 @@ async def test_the_answer_about_approvals_holds_from_the_next_step_on(rig):
 
 
 @pytest.mark.parametrize("fails", [None, ConfigError("broken"), PermissionError()])
+@windows_only
 def test_approvals_from_the_tray_hold_even_if_they_cannot_be_saved(rig, fails):
     rig.app.executor, rig.app.tray = SimpleNamespace(settings=ExecutorSettings()), Tray()
     rig.fails = fails
@@ -313,6 +315,7 @@ def test_setup_stays_shut_while_claude_works(rig, monkeypatch):
     assert opened == []
 
 
+@windows_only
 def test_hotkey_label(rig):
     assert rig.app.hotkey_label == "Ctrl+Alt+Space"
 
@@ -406,6 +409,7 @@ async def test_closing_while_it_saves_does_not_leave_it_half_done(rig):
     assert rig.app.brain.key == KEY and [v.cfg.mic_name for v in rig.voices] == ["USB"]
 
 
+@windows_only
 async def test_a_problem_after_closing_is_still_told(rig):
     rig.app.tray, rig.fails = Tray(), PermissionError(13, "Permission denied")
     await close_setup(rig, unsaved={BACKEND: "cli"})
@@ -481,6 +485,7 @@ def test_what_a_second_start_prints():
     assert "opens now" not in say(setup=True, asked=False) + say(setup=False, asked=True)
 
 
+@windows_only
 def test_a_second_start_opens_setup_or_says_hello(rig, monkeypatch):
     opened = []
     rig.app.tray = Tray()

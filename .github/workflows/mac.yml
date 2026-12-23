@@ -44,4 +44,5 @@ jobs:
         with:
           name: out
           path: out
+          retention-days: 14
           if-no-files-found: ignore

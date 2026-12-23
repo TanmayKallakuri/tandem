@@ -22,6 +22,7 @@ from typing import Any, NamedTuple
 
 import numpy as np
 
+from tandem.names import MAC
 from tandem.voice.config import VoiceConfig
 from tandem.voice.intents import IntentKind, classify
 from tandem.voice.stt import Transcriber
@@ -38,6 +39,16 @@ MAX_UTTERANCE_AGE_S = 8.0  # older than this when its turn comes: not "just said
 MAX_DELIVERY_AGE_S = 15.0  # ...and once transcribed (a slow CPU needs a few seconds)
 MAX_STT_FAILURES = 3  # this many transcriptions failing in a row turns voice off
 EARLY_LOOK_MS = 1200  # this far into a sentence, look whether it starts "Hey Claude"
+# A Mac only (see _watch_mic):
+MIC_ANSWER_S = 60.0  # how long to wait for an answer to the microphone question
+MIC_POLL_S = 1.0
+MIC_SILENT_S = 4.0  # no blocks at all for this long: the stream is dead
+MAX_MIC_REOPENS = 3  # in a row, without a block arriving
+MIC_DENIED = ("tandem may not use the microphone. Allow it in System Settings > "
+              "Privacy & Security > Microphone.")
+
+_audio = threading.RLock()
+_streams = 0  # open ones: PortAudio must not restart under them
 
 StreamFactory = Callable[[int | None, Callable[[np.ndarray], None]], Any]
 
@@ -65,6 +76,8 @@ def _takes_two(fn: Callable[..., None]) -> bool:
 
 def find_input_device(name: str) -> int | None:
     """Index of the first input device whose name contains ``name`` (case-insensitive)."""
+    if MAC:
+        _refresh_devices()
     if not name:
         return None
     import sounddevice as sd
@@ -84,10 +97,51 @@ def _default_stream_factory(device: int | None, on_frame: Callable[[np.ndarray],
             log.debug("mic status: %s", status)
         on_frame(indata[:, 0].copy())
 
-    return sd.InputStream(
-        samplerate=SAMPLE_RATE, channels=1, dtype="int16", blocksize=FRAME_SAMPLES,
-        device=device, callback=cb,
-    )  # fmt: skip
+    def open_stream() -> Any:
+        return sd.InputStream(
+            samplerate=SAMPLE_RATE, channels=1, dtype="int16", blocksize=FRAME_SAMPLES,
+            device=device, callback=cb,
+        )  # fmt: skip
+
+    return _CountedStream(open_stream) if MAC else open_stream()
+
+
+class _CountedStream:
+    def __init__(self, open_stream: Callable[[], Any]) -> None:
+        global _streams
+        with _audio:
+            self._stream = open_stream()
+            _streams += 1
+        self._open = True
+
+    def start(self) -> None:
+        self._stream.start()
+
+    def stop(self) -> None:
+        self._stream.stop()
+
+    def close(self) -> None:
+        global _streams
+        with _audio:
+            if self._open:
+                self._open = False
+                _streams -= 1
+                self._stream.close()
+
+
+def _refresh_devices() -> None:
+    """PortAudio lists devices, and the default, as they were when it started. Restart it,
+    when no stream is open, so that headphones plugged in since then are found."""
+    import sounddevice as sd
+
+    with _audio:
+        if _streams:
+            return
+        try:
+            sd._terminate()
+            sd._initialize()
+        except Exception:
+            log.warning("could not look for new audio devices", exc_info=True)
 
 
 class VoiceSession:
@@ -133,6 +187,7 @@ class VoiceSession:
         self._frames: queue.Queue[np.ndarray | None] = queue.Queue(maxsize=400)  # ~12 s
         self._stt_q: queue.Queue[_Captured | _Early | None] = queue.Queue()
         self._stream: Any = None
+        self._heard_at = 0.0  # time.monotonic() of the latest block from the microphone
         self._threads: list[threading.Thread] = []
         self._lock = threading.RLock()
         self._running = False
@@ -185,6 +240,8 @@ class VoiceSession:
                     hotwords=self.cfg.hotwords, vocabulary=self.cfg.vocabulary or None,
                 )
             self._transcriber.start(self._on_stt_loaded)
+            if MAC and self._owns_speaker:  # or the first "Listening." comes late
+                self._ensure_speaker().prepare()
             # Under the lock, so a failure's stop() can't run halfway through this.
             with self._lock:
                 if self._error or not self._running:
@@ -197,12 +254,91 @@ class VoiceSession:
                 ]
                 for t in self._threads:
                     t.start()
-                device = self._device_resolver(self.cfg.mic_name)
-                self._stream = self._stream_factory(device, self._on_frame)
-                self._stream.start()
+                if MAC and self._stream_factory is _default_stream_factory:
+                    threading.Thread(target=self._watch_mic, args=(self._generation,),
+                                     name="tandem-voice-mic", daemon=True).start()
+                else:
+                    self._stream = self._open_chosen(fallback=False)
         except Exception as e:
             log.exception("voice start failed")
             self._fail(f"{type(e).__name__}: {e}")
+
+    def _open_mic(self, device: int | None) -> Any:
+        stream = self._stream_factory(device, self._on_frame)
+        try:
+            stream.start()
+        except Exception:
+            self._close_mic(stream)
+            raise
+        return stream
+
+    def _open_chosen(self, *, fallback: bool) -> Any:
+        """The chosen microphone, open. With ``fallback``, the default one if that fails."""
+        try:
+            return self._open_mic(self._device_resolver(self.cfg.mic_name))
+        except Exception:
+            if not (fallback and self.cfg.mic_name):
+                raise
+            log.warning("the chosen microphone is gone; using the default", exc_info=True)
+            return self._open_mic(None)
+
+    @staticmethod
+    def _close_mic(stream: Any) -> None:
+        if stream is None:
+            return
+        for fn in (stream.stop, stream.close):
+            try:
+                fn()
+            except Exception:  # a device that has gone may complain
+                log.debug("stream shutdown error", exc_info=True)
+
+    def _watch_mic(self, generation: int) -> None:
+        """A Mac: ask for the microphone without holding up the app, open it, and open it
+        again when the default changes or the stream goes dead (headphones, sleep), which
+        PortAudio doesn't report. Opening can take seconds, so never under the lock: the
+        main thread takes it too."""
+        from tandem.mac.speech import default_input_id, microphone_allowed
+
+        def over() -> bool:
+            return not self._running or generation != self._generation
+
+        if not microphone_allowed(MIC_ANSWER_S, over):
+            if not over():
+                self._fail(MIC_DENIED)
+            return
+        default, opened_at, tries = 0, 0.0, 0
+        worked = False  # a stream has sent sound: only then may another microphone stand in
+        while True:
+            with self._lock:
+                if over():
+                    return
+                if self._stream is not None and self._heard_at > opened_at:
+                    worked, tries = True, 0
+                silent = time.monotonic() - max(self._heard_at, opened_at) > MIC_SILENT_S
+                moved = not self.cfg.mic_name and default_input_id() != default
+                reopen = self._stream is None or silent or moved
+                if reopen:
+                    old, self._stream = self._stream, None
+            if reopen:
+                self._close_mic(old)
+                stream = None
+                tries += 1
+                try:
+                    if tries > MAX_MIC_REOPENS:
+                        raise RuntimeError("the microphone stopped sending sound")
+                    stream = self._open_chosen(fallback=worked)
+                except Exception as e:
+                    log.warning("could not open the microphone", exc_info=True)
+                    if tries >= MAX_MIC_REOPENS:
+                        if not over():
+                            self._fail(f"{type(e).__name__}: {e}")
+                        return
+                default, opened_at = default_input_id(), time.monotonic()
+                with self._lock:
+                    if not over():
+                        self._stream, stream = stream, None
+                self._close_mic(stream)  # voice was turned off meanwhile
+            time.sleep(MIC_POLL_S)
 
     def stop(self, *, wait: bool = True) -> None:
         """Stop listening. With ``wait=False`` the slow part (closing the mic, joining the
@@ -221,12 +357,7 @@ class VoiceSession:
                 self._speaker = None
 
         def teardown() -> None:
-            if stream is not None:
-                for fn in (stream.stop, stream.close):
-                    try:
-                        fn()
-                    except Exception:
-                        log.debug("stream shutdown error", exc_info=True)
+            self._close_mic(stream)
             self._drain(frames)
             self._drain(stt_q)
             frames.put(None)
@@ -280,6 +411,7 @@ class VoiceSession:
     # ----- internals
 
     def _on_frame(self, frame: np.ndarray) -> None:  # audio callback thread: keep tiny
+        self._heard_at = time.monotonic()
         with contextlib.suppress(queue.Full):  # stalled VAD: dropping beats blocking the driver
             self._frames.put_nowait(frame)
 

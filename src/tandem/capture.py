@@ -518,6 +518,7 @@ class MssScreen:
             captured_at=self._clock(),
             signature=g.sig if g.sig is not None else signature_of(img),
             full_rgb=g.rgb_bytes(),
+            full_size=None if (w, h) == (mon.width, mon.height) else (w, h),
         )
         with self._state_lock:
             self._latest = frame
@@ -572,13 +573,14 @@ class MssScreen:
         y1 = max(0, min(region[3], frame.height))
         if x1 <= x0 or y1 <= y0:
             raise ValueError(f"empty or inverted region {region} for {frame.width}x{frame.height}")
-        mw, mh = frame.monitor.width, frame.monitor.height
+        mw, mh = frame.full_size or (frame.monitor.width, frame.monitor.height)
         if len(frame.full_rgb) != mw * mh * 3:
             raise ValueError("frame.full_rgb does not match the monitor size")
-        px0 = max(0, min(math.floor(x0 * frame.scale_x), mw - 1))
-        py0 = max(0, min(math.floor(y0 * frame.scale_y), mh - 1))
-        px1 = max(px0 + 1, min(math.ceil(x1 * frame.scale_x), mw))
-        py1 = max(py0 + 1, min(math.ceil(y1 * frame.scale_y), mh))
+        scale_x, scale_y = mw / frame.width, mh / frame.height
+        px0 = max(0, min(math.floor(x0 * scale_x), mw - 1))
+        py0 = max(0, min(math.floor(y0 * scale_y), mh - 1))
+        px1 = max(px0 + 1, min(math.ceil(x1 * scale_x), mw))
+        py1 = max(py0 + 1, min(math.ceil(y1 * scale_y), mh))
         cw, ch = px1 - px0, py1 - py0
         raw = frame.full_rgb
         stride = mw * 3

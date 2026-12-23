@@ -43,9 +43,10 @@ from .contracts import (
     Verdict,
 )
 from .control import Control
-from .executor import Executor
+from .executor import SECURE_PROMPT_WAITING, Executor, ask_front
 from .guardian import types_text
 from .host import integrity, parse_combo
+from .names import MAC, pick
 from .prompt import build_system_prompt
 
 try:
@@ -108,6 +109,13 @@ FINISHED_MSG = "The task is already finished; reply: done"
 DRAIN_TIMEOUT_S = 10.0  # after `done`, how long to wait for the CLI's closing turn
 DRAIN_POLL_S = 0.1
 THUMB_EDGE = 320  # long edge of the other-monitor thumbnails
+# How often to look again when tandem itself is still in front: a Mac takes longer to go back
+# to the app before it.
+OWN_FRONT_TRIES = pick(1, 4)
+# How `inspect` knows what is on the screen, and what brings a window over from another monitor.
+TREE = pick("UI Automation", "Accessibility tree")
+_BRING_OVER = pick("press super+shift+Left or super+shift+Right to move it here",
+                   'bring it here with "Move to" in the Window menu of its app, if it has that')
 
 
 @dataclass
@@ -218,20 +226,25 @@ class Brain:
 
         try:
             frame, settled = await grab()
+            covered = MAC and self.secure_desktop()  # there the picture shows the prompt
         except Exception:
             # A secure desktop (UAC, sign-in) makes capture fail: wait it out, retry once.
             if not self.secure_desktop():
                 raise
+            covered = True
+        if covered:
             await self._wait_secure_desktop()
             frame, settled = await grab()
-        fg_hwnd = self.inspector.foreground_hwnd()  # plain Win32, microseconds
-        fg = self.inspector.foreground()
+        fg_hwnd = await ask_front(self.inspector.foreground_hwnd)
+        fg = await ask_front(self.inspector.foreground)
         # Our composer can hold the foreground for a moment after it hands focus back.
         # It is excluded from capture, so the frame is fine; only re-read the foreground.
-        if fg.process_id and fg.process_id == os.getpid():
+        for _ in range(OWN_FRONT_TRIES):
+            if not fg.process_id or fg.process_id != os.getpid():
+                break
             await asyncio.sleep(0.15)
-            fg_hwnd = self.inspector.foreground_hwnd()
-            fg = self.inspector.foreground()
+            fg_hwnd = await ask_front(self.inspector.foreground_hwnd)
+            fg = await ask_front(self.inspector.foreground)
         try:
             monitors = tuple(await asyncio.to_thread(self.screen.monitors))
         except Exception:
@@ -263,9 +276,20 @@ class Brain:
 
     async def _wait_secure_desktop(self) -> None:
         """Show WAITING and poll until the secure desktop closes (or timeout / Stop)."""
-        self.surface.set_state(
-            SessionState.WAITING, "A Windows security prompt is open. Answer it and I'll carry on."
-        )
+        self.surface.set_state(SessionState.WAITING, SECURE_PROMPT_WAITING)
+        if not MAC:
+            await self._until_answered()
+            return
+        self.watch.disarm()  # a Mac shows us their hands here too: answering isn't taking over
+        try:
+            await self._until_answered()
+        finally:
+            if not self.control.halt.is_set() and not self._finished:
+                self.watch.arm()
+                if not self.secure_desktop():
+                    self.surface.set_state(SessionState.THINKING)
+
+    async def _until_answered(self) -> None:
         polls = max(1, math.ceil(self.secure_timeout_s / max(self.secure_poll_s, 1e-6)))
         for _ in range(polls):
             if self.control.stopped or not self.secure_desktop():
@@ -276,6 +300,8 @@ class Brain:
     def _header(meta: FrameMeta) -> str:
         f, fg = meta.frame, meta.fg
         front = f"{fg.window_title[:80]!r} ({fg.process_name})" if fg.window_title else "unknown"
+        if MAC and fg.process_name and not fg.window_title:  # an app may have no window at all
+            front = f"none with a title ({fg.process_name} is in front)"
         note = ("" if meta.settled
                 else " · part of the screen is animating (normal; no need to look again)")
         mons = ""
@@ -295,7 +321,7 @@ class Brain:
                 if there is not None and there.index != f.monitor.index:
                     elsewhere = (f" · the front window is on monitor {there.index}: call "
                                  f"`screenshot` with monitor: {there.index} to look there, or "
-                                 "press super+shift+Left or super+shift+Right to move it here")
+                                 f"{_BRING_OVER}")
         return (f"Frame {f.id} · {f.width}x{f.height}{mons} · front window: {front}"
                 f"{note}{elsewhere}")
 
@@ -473,7 +499,7 @@ class Brain:
         if point is None:
             text = await asyncio.to_thread(self.inspector.outline, max_nodes=150,
                                            to_frame=frame.to_frame)
-            return {"content": [_text(text or "UI Automation returned nothing for this window.")]}
+            return {"content": [_text(text or f"{TREE} returned nothing for this window.")]}
         try:
             p = act._point(0, point, "point")
         except ActionError as exc:
@@ -622,7 +648,7 @@ class Brain:
             tool("act",
                  "Run steps in order on the desktop, then return per-step results and a fresh "
                  "screenshot. Each step is a compact line ('click 640,400', 'type hello', "
-                 "'key ctrl+s', 'scroll down 3 at 640,400', 'wait 0.5') or a computer-use "
+                 f"'key {act.SAVE}', 'scroll down 3 at 640,400', 'wait 0.5') or a computer-use "
                  "action object. 'type TEXT' is literal (no escapes); for line breaks use the "
                  "object form {\"action\": \"type\", \"text\": \"a\\nb\"}. Coordinates are "
                  "pixels of the cited frame. Use the object "
@@ -647,7 +673,7 @@ class Brain:
                                             "description": "[x0, y0, x1, y1] in frame pixels"}},
                   "required": ["frame", "region"]})(self._counted("zoom", self.t_zoom)),
             tool("inspect",
-                 "UI Automation: with a point, what is exactly there; without, a list of the "
+                 f"{TREE}: with a point, what is exactly there; without, a list of the "
                  "front window's interactive elements with centres in frame pixels.",
                  {"type": "object",
                   "properties": {"frame": frame_prop, "point": point},

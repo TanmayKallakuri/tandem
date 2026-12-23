@@ -1,4 +1,4 @@
-"""Conversational voice for tandem: always-listening mic, local Whisper, SAPI speech, barge-in.
+"""Conversational voice for tandem: always-listening mic, local Whisper, system speech, barge-in.
 
 Public surface: ``VoiceConfig``, ``VoiceSession``, ``classify`` / ``Intent`` / ``IntentKind``.
 Heavy modules (faster_whisper, sounddevice, comtypes) are imported lazily inside the classes

@@ -16,6 +16,7 @@ import json
 import logging
 import os
 import re
+import shlex
 import subprocess
 import tempfile
 import tomllib
@@ -28,6 +29,7 @@ from typing import Any
 from . import sdk
 from .config import ConfigError, config_dir, from_dict
 from .login import saved_login
+from .names import MAC, pick
 
 log = logging.getLogger(__name__)
 
@@ -38,6 +40,11 @@ KEY_PREFIX = "sk-ant-"
 # These would answer for the environment instead of for the person's own sign-in; Brain
 # blanks them for the same reason.
 _NOT_THE_PLAN = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
+CLAUDE_EXE = pick("claude.exe", "claude")
+# Where the Agent SDK looks when Claude Code isn't on PATH. On a Mac that is common: an app
+# opened from the Finder doesn't get the terminal's PATH.
+_INSTALLED = pick((".local/bin",), (".npm-global/bin", "/usr/local/bin", ".local/bin",
+                                    "node_modules/.bin", ".yarn/bin", ".claude/local"))
 
 
 # ============================================================================ done or not
@@ -80,34 +87,34 @@ class PlanStatus:
 
 
 def _on_path() -> str | None:
-    """claude.exe from an absolute PATH entry (never from the current folder)."""
+    """Claude Code from an absolute PATH entry (never from the current folder)."""
     for entry in os.environ.get("PATH", "").split(os.pathsep):
-        exe = Path(entry) / "claude.exe"
-        if Path(entry).is_absolute() and os.path.isfile(exe):
+        exe = Path(entry) / CLAUDE_EXE
+        if Path(entry).is_absolute() and os.path.isfile(exe) and os.access(exe, os.X_OK):
             return str(exe)
     return None
 
 
 def find_claude() -> str | None:
-    """The claude.exe tandem will run: the one inside the Agent SDK, then PATH, then the
-    native installer's folder. Same order as the SDK, so we ask the one that gets used."""
+    """The Claude Code tandem will run: the one inside the Agent SDK, then PATH, then where
+    installers put it. Same order as the SDK, so we ask the one that gets used."""
     spec = importlib.util.find_spec("claude_agent_sdk")
     if spec is not None and spec.origin:
-        bundled = Path(spec.origin).parent / "_bundled" / "claude.exe"
+        bundled = Path(spec.origin).parent / "_bundled" / CLAUDE_EXE
         if bundled.is_file():
             return str(bundled)
     found = _on_path()
     if found:
         return found
-    local = Path.home() / ".local" / "bin" / "claude.exe"
-    return str(local) if local.is_file() else None
+    places = (Path.home() / folder / CLAUDE_EXE for folder in _INSTALLED)
+    return next((str(exe) for exe in places if exe.is_file()), None)
 
 
 def login_command(exe: str) -> str:
     """For the person's own terminal. The bundled copy isn't on PATH, so spell it out."""
     if _on_path():
         return "claude auth login"
-    return f'& "{exe}" auth login'
+    return pick(f'& "{exe}" auth login', f"{shlex.quote(exe)} auth login")
 
 
 def plan_status(run: Callable[..., Any] = subprocess.run) -> PlanStatus:
@@ -226,11 +233,12 @@ def env_key() -> bool:
 @dataclass(frozen=True)
 class Mic:
     label: str
-    name: str  # what goes in ``mic_name``; "" follows the Windows default
+    name: str  # what goes in ``mic_name``; "" follows the system's default
 
 
 # Aliases for "whatever Windows uses", listed as if they were devices.
 _ALIASES = ("Primary Sound", "Microsoft Sound Mapper")
+_AUDIO_APIS = pick(("DirectSound", "MME"), ("Core Audio",))  # the first that has any
 
 
 def list_mics(devices: Sequence[Any], apis: Sequence[Any]) -> list[Mic]:
@@ -259,11 +267,10 @@ def list_mics(devices: Sequence[Any], apis: Sequence[Any]) -> list[Mic]:
                     return name
         return ""
 
-    names, default = named("DirectSound")
-    if not names:
-        names, default = named("MME")
+    names, default = next((found for api in _AUDIO_APIS if (found := named(api))[0]), ([], ""))
     full = next((n for n in names if default and n.startswith(default)), default)
-    first = Mic(f"Windows default ({full})" if full else "Windows default", "")
+    whose = pick("Windows default", "Mac's default")
+    first = Mic(f"{whose} ({full})" if full else whose, "")
     return [first, *(Mic(n, n) for n in names)] if names else []
 
 
@@ -286,6 +293,8 @@ class Hearing(Enum):
 
 def hearing() -> Hearing:
     """What speech recognition will run on. Blocking: loads the speech runtime."""
+    if MAC:
+        return Hearing.CPU
     from .voice.stt import has_cuda_libraries, has_nvidia_gpu
 
     if not has_nvidia_gpu():

@@ -1,0 +1,50 @@
+tandem {VERSION} for Mac
+
+Tell Claude what you want done on your Mac, then watch it happen.
+tandem is an independent project. It is not made by or affiliated with
+Anthropic.
+
+INSTALL
+  1. Drag tandem onto the Applications folder in this window.
+  2. Open Applications and double-click tandem.
+  3. macOS says it can't check tandem and doesn't open it, because tandem is
+     not signed with an Apple developer account. Close that message, but not
+     with "Move to Trash". Open System Settings > Privacy & Security, scroll
+     down to the line about tandem and choose "Open Anyway". Do this only if
+     you got tandem from a place you trust. The page you got it from shows
+     the file's SHA-256 checksum, so you can check that it arrived intact.
+
+START IT
+  tandem sits in the menu bar at the top of the screen, not in the Dock. The
+  first time, a setup window lets you log in with your browser (or paste an
+  API key) and helps you allow two things in System Settings:
+    - Screen Recording (newer macOS calls it Screen & System Audio Recording),
+      so Claude can see the screen while it works
+    - Accessibility, so Claude can click and type
+  The microphone is only needed if you want to talk to it. The first time you
+  use voice, tandem downloads a speech model (about 500 MB).
+
+YOU NEED
+  - A Mac with {PROCESSOR}, macOS 14.4 or newer
+  - A Claude Console account (platform.claude.com), from which you pay
+    Anthropic for what tandem uses
+
+UPDATE
+  Quit tandem and drag the newer one onto Applications. macOS then asks
+  again whether to open it, and you may have to allow Screen Recording and
+  Accessibility again: tandem's setup window opens by itself, and its Allow
+  buttons do that. If you gave tandem an API key, macOS also asks whether
+  tandem may use it: type your Mac's password and choose Always Allow.
+
+REMOVE
+  1. In tandem's menu, turn off "Start when I log in".
+  2. If you logged in with your browser, choose "Setup..." in that menu, then
+     "Log out". If you gave it an API key, open the app Keychain Access,
+     search for tandem and delete "tandem: Anthropic API key".
+  3. Quit tandem and drag it from Applications to the Trash.
+  Its settings and logs stay in the folder "tandem" in Library/Application
+  Support in your home folder, and downloaded speech models in the hidden
+  folder .cache/huggingface there.
+
+The licences of everything in it are in the app: Control-click tandem,
+choose Show Package Contents, then Contents, Resources, licences.

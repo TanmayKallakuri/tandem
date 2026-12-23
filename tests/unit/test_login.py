@@ -19,7 +19,10 @@ import pytest
 from tandem import login as lg
 from tandem import onboarding
 from tandem.api_brain import _retryable, friendly_error
+from tandem.names import pick
 from tandem.onboarding import KeyCheck
+
+from .marks import windows_only
 
 PAGE = "https://platform.claude.com/oauth/authorize?client_id=x&state=y"
 
@@ -35,6 +38,7 @@ def write_login(token="made-up-token", expires_in=3600, folder=None):
     ):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(content), encoding="utf-8")
+        path.chmod(0o600)  # like the tool; the SDK refuses a login others can read
 
 
 class Ant:
@@ -194,7 +198,7 @@ def test_a_cancel_that_comes_too_late_says_so():
 def archive(monkeypatch):
     data = io.BytesIO()
     with zipfile.ZipFile(data, "w") as packed:
-        packed.writestr("ant.exe", b"the tool")
+        packed.writestr(pick("ant.exe", "ant"), b"the tool")
     monkeypatch.setattr(lg, "ANT_ZIP_SHA256", hashlib.sha256(data.getvalue()).hexdigest())
     monkeypatch.setattr(lg, "ANT_EXE_SHA256", hashlib.sha256(b"the tool").hexdigest())
     return data.getvalue()
@@ -315,6 +319,7 @@ def test_logging_out_also_clears_up_after_a_crash(tool):
     assert lg.log_out(logout) is lg.LogoutResult.DONE and files() == [] and len(logout.ran) == 1
 
 
+@windows_only
 def test_a_login_that_cannot_be_deleted(tool, monkeypatch):
     monkeypatch.setattr(lg, "MOVE_TRIES", 2)
     write_login()

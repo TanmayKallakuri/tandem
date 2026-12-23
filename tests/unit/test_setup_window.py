@@ -21,6 +21,7 @@ from PySide6.QtWidgets import QApplication
 
 from tandem.config import Config
 from tandem.login import LoginResult, LogoutResult
+from tandem.names import pick
 from tandem.onboarding import Hearing, KeyCheck, Mic, PlanState, PlanStatus
 from tandem.ui import setup_window as sw
 from tandem.ui.setup_window import APPROVALS, CLAUDE, DONE, TRY, VOICE, WELCOME
@@ -433,7 +434,7 @@ async def test_a_key_is_checked_stored_and_forgotten():
 @pytest.mark.parametrize(("check", "stores", "says"), [
     *[(k, True, v) for k, v in sw.KEY_PROBLEMS.items()],
     (ValueError("a proxy setting"), True, "Something went wrong"),
-    (KeyCheck.OK, False, "Credential Manager didn't accept"),
+    (KeyCheck.OK, False, pick("Credential Manager didn't accept", "Keychain didn't accept")),
 ])
 async def test_a_key_that_cannot_be_used_says_why(check, stores, says):
     pc = PC(check=check, stores=stores)

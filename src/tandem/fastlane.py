@@ -6,6 +6,9 @@ None and goes to Claude. ``FastLane.try_handle`` then resolves the target (fuzzy
 Start-menu app match) and runs it. It returns None whenever it is not sure, so the caller can
 fall back to Claude with nothing having happened.
 
+On a Mac an app is opened by its place on the disk, so nothing is typed: only installed apps
+are opened, and never one the Guardian blocks.
+
 Integration (caller owns this):
 
     lane = FastLane(driver, inspector, guardian, run_actions=run_actions)
@@ -30,12 +33,15 @@ import logging
 import os
 import re
 import time
+import unicodedata
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any, Literal
 
 from .config import GuardianConfig
 from .contracts import BatchOutcome
+from .guardian import _TERMINAL_PROCESSES, _app
+from .names import MAC, pick
 
 log = logging.getLogger(__name__)
 
@@ -90,7 +96,10 @@ _NAME_BLOCK = frozenset({
      "payment", "password", "passwords", "passcode", "submit", "erase", "format", "uninstall",
      "shutdown", "restart", "reboot", "install", "transfer", "checkout", "login", "logout",
 })
-_NAME_ALLOW_PHRASES = frozenset({"file explorer"})  # contain a blocked word but are real apps
+_NAME_ALLOW_PHRASES = pick(  # contain a blocked word but are real apps
+    frozenset({"file explorer"}),
+    frozenset({"file explorer", "messages", "find my", "text edit", "one drive", "one note",
+               "microsoft to do"}))
 _NAME_FORBIDDEN_WHOLE = frozenset(
     {"menu", "start menu", "start", "run", "search", "new", "a new", "desktop"}
 )
@@ -99,17 +108,17 @@ _MAX_NAME_WORDS = 4
 _MAX_NAME_CHARS = 40
 
 _KEYS: dict[str, tuple[str, str]] = {
-    "copy": ("ctrl+c", "Copied"),
-    "paste": ("ctrl+v", "Pasted"),
-    "undo": ("ctrl+z", "Undid that"),
-    "redo": ("ctrl+y", "Redid that"),
-    "select all": ("ctrl+a", "Selected all"),
-    "save": ("ctrl+s", "Saved"),
-    "new tab": ("ctrl+t", "Opened a new tab"),
+    "copy": (pick("ctrl+c", "cmd+c"), "Copied"),
+    "paste": (pick("ctrl+v", "cmd+v"), "Pasted"),
+    "undo": (pick("ctrl+z", "cmd+z"), "Undid that"),
+    "redo": (pick("ctrl+y", "cmd+shift+z"), "Redid that"),
+    "select all": (pick("ctrl+a", "cmd+a"), "Selected all"),
+    "save": (pick("ctrl+s", "cmd+s"), "Saved"),
+    "new tab": (pick("ctrl+t", "cmd+t"), "Opened a new tab"),
     "page up": ("page_up", "Paged up"),
     "page down": ("page_down", "Paged down"),
-    "go back": ("alt+left", "Went back"),
-    "go forward": ("alt+right", "Went forward"),
+    "go back": (pick("alt+left", "cmd+["), "Went back"),
+    "go forward": (pick("alt+right", "cmd+]"), "Went forward"),
 }
 _KEY_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"^copy(?: (?:that|this|it|the selection|selection))?$"), "copy"),
@@ -130,7 +139,7 @@ _SCROLL = re.compile(
 )
 _SCROLL_DEFAULT, _SCROLL_SMALL, _SCROLL_BIG = 5, 2, 15
 
-_OPEN = re.compile(r"^(?:open|launch|start)(?: up)? (?P<name>.+)$")
+_OPEN = re.compile(r"^(?P<verb>open|launch|start)(?: up)? (?P<name>.+)$")
 _SWITCH = re.compile(r"^(?:switch to|go to|show|bring up|focus on|focus) (?P<name>.+)$")
 _MIN = re.compile(r"^minimi[sz]e(?: (?P<name>.+))?$")
 _MAX = re.compile(r"^maximi[sz]e(?: (?P<name>.+))?$")
@@ -140,14 +149,25 @@ _CLOSE_THIS = frozenset({"this", "this window", "the window", "window", "current
 _EXPLORER_NAMES = frozenset({"explorer", "file explorer", "windows explorer",
                              "windows file explorer", "this folder", "this folder window",
                              "the folder window"})
+_FOLDER_APP = pick("file explorer", "finder")  # what shows "this folder"
 _THIS = frozenset({"this", "this window", "the window", "window", "current window",
                    "the current window", "this app", "it"})
 _NAME_SUFFIX = re.compile(r"\s+(?:window|app|application|program)$")
 _NAME_PREFIX = re.compile(r"^(?:the|my|up)\s+")
+# "Start" one of these in a call, and it isn't the app of that name that is meant.
+_ACTIVITIES = pick(frozenset[str](), frozenset({"screen sharing"}))
+
+
+def _plain(text: str) -> str:
+    """On a Mac apps have names in its language, which are compared without accents."""
+    if not MAC:
+        return text
+    return "".join(c for c in unicodedata.normalize("NFKD", text)
+                   if unicodedata.category(c) != "Mn")
 
 
 def _normalize(text: str) -> str | None:
-    s = text.lower().replace("\u2019", "'").replace("&", " and ")
+    s = _plain(text).lower().replace("\u2019", "'").replace("&", " and ")
     s = s.strip()
     s = re.sub(r"[.!?\s]+$", "", s)
     if re.search(r"[,;]", s):
@@ -181,6 +201,13 @@ def _clean_name(name: str) -> str | None:
     if n not in _NAME_ALLOW_PHRASES and any(w in _NAME_BLOCK for w in words):
         return None
     return n
+
+
+def _open_intent(verb: str, name: str) -> FastIntent | None:
+    app = _clean_name(name)
+    if app is None or (verb == "start" and app in _ACTIVITIES):
+        return None
+    return FastIntent("open", target=app)
 
 
 def _keys_intent(key: str) -> FastIntent:
@@ -229,14 +256,13 @@ def parse(text: str) -> FastIntent | None:
         if not raw or raw in _CLOSE_THIS:
             return FastIntent("close")
         if raw in _EXPLORER_NAMES or _NAME_PREFIX.sub("", raw) in _EXPLORER_NAMES:
-            return FastIntent("close", target="file explorer")
+            return FastIntent("close", target=_FOLDER_APP)
         name = _clean_name(raw)
         return FastIntent("close", target=name) if name else None
 
     m = _OPEN.match(s)
     if m:
-        name = _clean_name(m["name"])
-        return FastIntent("open", target=name) if name else None
+        return _open_intent(m["verb"], m["name"])
 
     m = _SWITCH.match(s)
     if m:
@@ -276,19 +302,22 @@ def split_open_prefix(text: str) -> tuple[FastIntent, str] | None:
     m = _OPEN_PREFIX.match(s)
     if not m:
         return None
-    name = _clean_name(m["name"].lower())
+    verb, name = m["verb"].lower().split()[0], _plain(m["name"]).lower()
     rest = m["rest"].strip()
-    if name is None or len(rest.split()) < 2 or not re.search(r"[A-Za-z0-9]", rest):
+    if len(rest.split()) < 2 or not re.search(r"[A-Za-z0-9]", rest):
         return None
-    kind: IntentKind = "open" if m["verb"].lower().split()[0] in ("open", "launch", "start") \
-        else "switch"
-    return FastIntent(kind, target=name), rest
+    if verb in ("open", "launch", "start"):
+        intent = _open_intent(verb, name)
+    else:
+        target = _clean_name(name)
+        intent = FastIntent("switch", target=target) if target else None
+    return (intent, rest) if intent else None
 
 
 # --------------------------------------------------------------------------- resolution
 
 # spoken name -> process stem (lowercase, no .exe)
-PROCESS_ALIASES: dict[str, str] = {
+_WINDOWS_ALIASES: dict[str, str] = {
     "chrome": "chrome", "google chrome": "chrome", "edge": "msedge",
     "microsoft edge": "msedge", "firefox": "firefox", "brave": "brave",
     "vs code": "code", "vscode": "code", "visual studio code": "code", "code": "code",
@@ -305,29 +334,63 @@ PROCESS_ALIASES: dict[str, str] = {
     "spotify": "spotify", "discord": "discord", "zoom": "zoom", "claude": "claude",
     "chatgpt": "chatgpt", "obsidian": "obsidian", "notion": "notion",
 }
+# spoken name -> the app's file name (lowercase, no .app), where people say something else
+_MAC_ALIASES: dict[str, str] = {
+    "chrome": "google chrome", "edge": "microsoft edge", "brave": "brave browser",
+    "vs code": "visual studio code", "vscode": "visual studio code",
+    "code": "visual studio code",
+    "iterm 2": "iterm", "iterm2": "iterm", "command prompt": "terminal", "shell": "terminal",
+    "files": "finder", "file explorer": "finder", "explorer": "finder",
+    "windows explorer": "finder",
+    "calc": "calculator", "text edit": "textedit", "notepad": "textedit",
+    "settings": "system settings", "preferences": "system settings",
+    "system preferences": "system settings", "task manager": "activity monitor",
+    "word": "microsoft word", "excel": "microsoft excel",
+    "powerpoint": "microsoft powerpoint", "outlook": "microsoft outlook",
+    "onenote": "microsoft onenote", "one note": "microsoft onenote", "one drive": "onedrive",
+    "teams": "microsoft teams", "zoom": "zoom.us",
+    "imessage": "messages", "apple mail": "mail", "ical": "calendar", "apple music": "music",
+    "itunes": "music", "apple tv": "tv", "ibooks": "books", "quicktime": "quicktime player",
+}
+PROCESS_ALIASES = pick(_WINDOWS_ALIASES, _MAC_ALIASES)
 
 #: Apps that exist on every Windows install but may not have a classic Start-menu shortcut.
-BUILTIN_APPS: tuple[str, ...] = (
+_WINDOWS_BUILTIN: tuple[str, ...] = (
     "Calculator", "Settings", "Notepad", "Paint", "Clock", "Camera", "Photos", "Microsoft Store",
     "Mail", "Calendar", "Maps", "Windows Terminal", "Task Manager", "Snipping Tool",
     "File Explorer", "Command Prompt", "PowerShell", "Edge", "Weather", "Sticky Notes",
 )
+#: On a Mac: the ones people name most, first in the list that voice listens for.
+_MAC_BUILTIN: tuple[str, ...] = (
+    "Finder", "Safari", "Mail", "Messages", "Calendar", "Notes", "Reminders", "Photos", "Music",
+    "FaceTime", "Maps", "System Settings", "App Store", "Calculator", "TextEdit", "Preview",
+    "Terminal", "Activity Monitor", "Contacts", "Weather", "Clock",
+)
+BUILTIN_APPS = pick(_WINDOWS_BUILTIN, _MAC_BUILTIN)
 
 #: "close this" never closes these (a shell loses its work, a chat its draft). Process
 #: stems; say the app's name to close one on purpose.
-_NO_BLIND_CLOSE = frozenset({
+_NO_BLIND_CLOSE = pick(frozenset({
     "cmd", "powershell", "pwsh", "windowsterminal", "wt", "conhost", "openconsole", "bash",
     "wsl", "mintty", "alacritty", "wezterm-gui",
     "outlook", "olk", "hxoutlook", "thunderbird", "slack", "ms-teams", "teams", "discord",
     "whatsapp", "whatsapp.root", "telegram", "signal", "messenger",
-})
+}), frozenset(map(_app, (
+    *_TERMINAL_PROCESSES, *GuardianConfig().messaging_processes, *GuardianConfig().mail_processes,
+))))
 
 UNIQUE_MIN = 0.8
 AMBIGUITY_MARGIN = 0.1
 _SKIP_START_ENTRY = re.compile(
     r"\b(?:uninstall|readme|help|documentation|license|release notes|website|manual|setup|"
-    r"update|updater|repair|support)\b"
+    r"update|updater|repair|support" + pick("", "|install|installer|uninstaller") + r")\b"
 )
+
+
+def _process(name: str) -> str:
+    """A program's name as it is compared. On a Mac as the Guardian does it, for whom "Slack.app"
+    and "Slack 2" are Slack too."""
+    return _app(name) if MAC else name.lower()
 
 
 def _tokens(s: str) -> list[str]:
@@ -373,10 +436,11 @@ def _window_score(query: str, w: Any, *, strict: bool = False) -> float:
     best = 0.0
     if alias is not None and stem and alias == stem:
         best = 1.0
-    if stem and q == stem:
+    shown = _plain(getattr(w, "app", "")).lower()  # a Mac's name for the app, in its language
+    if stem and q and q in (stem, shown):
         best = 1.0
     if strict:
-        names = [stem] if stem != "applicationframehost" else []
+        names = [stem, shown] if stem != "applicationframehost" else []
         if w.aumid:
             names.append(re.split(r"[_!]", w.aumid)[0].lower().split(".")[-1])
         if any(_whole_words(q, n) for n in names):
@@ -385,7 +449,7 @@ def _window_score(query: str, w: Any, *, strict: bool = False) -> float:
             best = max(best, 0.97)
         return best
     if stem and stem != "applicationframehost":
-        best = max(best, name_score(q, stem) * 0.97)
+        best = max(best, name_score(q, stem) * 0.97, name_score(q, shown) * 0.97)
     best = max(best, name_score(q, w.title) * 0.97)
     if w.aumid:
         app_part = re.split(r"[_!]", w.aumid)[0].lower()
@@ -435,9 +499,35 @@ def resolve_start_entry(query: str, names: list[str]) -> str | None:
     return seen[scored[0][1]]
 
 
+def resolve_app(query: str, apps: list[Any]) -> Any | None:
+    """The one installed Mac app ``query`` clearly means, or None."""
+    q = query.lower().strip()
+    apps = [a for a in apps if not _SKIP_START_ENTRY.search(a.process)]
+    said = PROCESS_ALIASES.get(q, q)
+    for a in apps:
+        if a.process == said:
+            return a
+    scored = sorted(((max(name_score(q, _plain(n)) for n in a.names), i)
+                     for i, a in enumerate(apps)), reverse=True)
+    if not scored or scored[0][0] < 0.85:
+        return None
+    if len(scored) > 1 and scored[1][0] > scored[0][0] - AMBIGUITY_MARGIN + 1e-9:
+        return None
+    return apps[scored[0][1]]
+
+
+def _mac_apps() -> Any:
+    from .mac import apps
+
+    return apps
+
+
 def scan_start_menu() -> list[str]:
-    """Display names of Start-menu shortcuts plus the built-in apps (blocking, cached by caller)."""
+    """Display names of Start-menu shortcuts plus the built-in apps (blocking, cached by caller).
+    On a Mac: the installed apps' file names, which take no time to find."""
     names: list[str] = list(BUILTIN_APPS)
+    if MAC:
+        return names + _mac_apps().file_names()
     roots = [
         os.path.join(os.environ.get("PROGRAMDATA", ""), "Microsoft", "Windows", "Start Menu",
                      "Programs"),
@@ -518,6 +608,7 @@ class FastLane:
         allow_close: bool = True,
         foreground: Callable[[], int] = _real_foreground,
         start_menu_names: Callable[[], list[str]] = scan_start_menu,
+        mac_apps: Callable[[], Any] = _mac_apps,
         block_processes: tuple[str, ...] = GuardianConfig().block_processes,
         start_menu_ttl_s: float = 300.0,
         clock: Callable[[], float] = time.monotonic,
@@ -527,7 +618,7 @@ class FastLane:
         self.driver = driver
         self.inspector = inspector
         self.guardian = guardian
-        self._blocked = frozenset(p.lower().removesuffix(".exe") for p in block_processes)
+        self._blocked = frozenset(_process(p).removesuffix(".exe") for p in block_processes)
         self.run_actions = run_actions
         self._list_windows = list_windows
         self._activate = activate
@@ -540,6 +631,8 @@ class FastLane:
         self._ttl = start_menu_ttl_s
         self._clock = clock
         self._start_cache: tuple[float, list[str]] | None = None
+        self._mac_apps = mac_apps
+        self._app_cache: tuple[float, list[Any]] | None = None
 
     # ------------------------------------------------------------------ public
 
@@ -618,7 +711,7 @@ class FastLane:
         return True, False, outcome.message or f"Could not do that ({outcome.status})"
 
     def _is_blocked(self, w: Any) -> bool:
-        return (w.process or "").lower() in self._blocked
+        return _process(w.process or "") in self._blocked
 
     async def _windows(self) -> list[Any]:
         return await asyncio.to_thread(self._list_windows)
@@ -629,6 +722,10 @@ class FastLane:
         return not aborted() and await asyncio.to_thread(fn, hwnd)
 
     async def _switch(self, name: str, aborted: Aborted) -> tuple[bool, bool, str] | None:
+        if MAC:  # an app can run without a window there; one that doesn't run is Claude's call
+            app = resolve_app(name, await self._installed())
+            if app is not None and await asyncio.to_thread(self._mac_apps().running, app):
+                return await self._open_app(app, aborted)
         target = resolve_window(name, await self._windows())
         if target is None or self._is_blocked(target):
             return None
@@ -667,7 +764,7 @@ class FastLane:
             match = next((w for w in windows if hwnd and w.hwnd == hwnd), None)
             if match is None or match.elevated:  # own overlay, desktop, tray...
                 return None
-            if (match.process or "").lower() in _NO_BLIND_CLOSE or self._is_blocked(match):
+            if _process(match.process or "") in _NO_BLIND_CLOSE or self._is_blocked(match):
                 return None
             label = "the window"
         else:
@@ -686,7 +783,28 @@ class FastLane:
             self._start_cache = (now, names)
         return self._start_cache[1]
 
+    async def _installed(self) -> list[Any]:
+        now = self._clock()
+        if self._app_cache is None or now - self._app_cache[0] > self._ttl:
+            self._app_cache = (now, await asyncio.to_thread(self._mac_apps().scan))
+        return self._app_cache[1]
+
+    async def _open_app(self, app: Any, aborted: Aborted) -> tuple[bool, bool, str] | None:
+        """Bring a Mac app's window forward, or have macOS open the app (or a window of it)."""
+        if self._is_blocked(app):
+            return None
+        window = next((w for w in await self._windows() if w.process == app.process), None)
+        if window is not None and await self._touch(self._activate, window.hwnd, aborted):
+            return True, True, f"Switched to {app.name}"
+        if aborted() or not await asyncio.to_thread(self._mac_apps().launch, app, aborted):
+            return None
+        return True, True, f"Opened {app.name}"
+
     async def _open(self, name: str, aborted: Aborted) -> tuple[bool, bool, str] | None:
+        if MAC:  # the app itself comes before a window that has its name in the title
+            app = resolve_app(name, await self._installed())
+            if app is not None:
+                return await self._open_app(app, aborted)
         windows = await self._windows()
         existing = resolve_window(name, windows)
         if existing is not None:
@@ -696,7 +814,7 @@ class FastLane:
                 return True, True, f"Switched to {_display(name)}"
             return None
         # A near-match that is ambiguous between running apps must not fall through to a launch.
-        if any(_window_score(name, w) >= UNIQUE_MIN for w in windows):
+        if MAC or any(_window_score(name, w) >= UNIQUE_MIN for w in windows):
             return None
         app = resolve_start_entry(name, await self._start_names())
         if app is None:
@@ -720,6 +838,7 @@ __all__ = [
     "RunActions",
     "name_score",
     "parse",
+    "resolve_app",
     "resolve_start_entry",
     "resolve_window",
     "split_open_prefix",

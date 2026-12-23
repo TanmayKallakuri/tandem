@@ -1,4 +1,5 @@
-"""Settings, loaded from %APPDATA%\\tandem\\config.toml. Every key is optional."""
+"""Settings, loaded from config.toml in `config_dir`: %APPDATA%\\tandem, or on a Mac
+~/Library/Application Support/tandem. Every key is optional."""
 
 from __future__ import annotations
 
@@ -8,6 +9,7 @@ from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any, Literal
 
+from .names import MAC, pick
 from .voice.config import VoiceConfig
 
 Speed = Literal["auto", "fastest", "default", "careful"]
@@ -33,10 +35,11 @@ SPEED_NAMES: dict[str, str] = {
     "auto": "Auto", "fastest": "Fastest", "default": "Balanced", "careful": "Careful",
 }
 
-DEFAULT_HOTKEY = "ctrl+alt+space"
-# Tried in order when the default is already taken by another app (Claude Desktop's quick
-# entry uses ctrl+alt+space, for one). A hotkey set explicitly in config is never swapped.
-HOTKEY_FALLBACKS = ("ctrl+shift+space", "ctrl+alt+j", "ctrl+alt+k")
+# On a Mac ctrl+space and ctrl+option+space switch the keyboard's language.
+DEFAULT_HOTKEY = pick("ctrl+alt+space", "ctrl+shift+space")
+# Tried in order when the default is already taken by another app (on Windows Claude Desktop's
+# quick entry uses ctrl+alt+space, for one). A hotkey set explicitly in config is never swapped.
+HOTKEY_FALLBACKS = (pick("ctrl+shift+space", "cmd+shift+space"), "ctrl+alt+j", "ctrl+alt+k")
 
 # How long a pointer move takes on screen. "fast" teleports.
 CURSOR_MOVE_S: dict[str, float] = {"deliberate": 0.35, "balanced": 0.12, "fast": 0.0}
@@ -44,39 +47,67 @@ CURSOR_MOVE_S: dict[str, float] = {"deliberate": 0.35, "balanced": 0.12, "fast":
 
 @dataclass(frozen=True)
 class GuardianConfig:
-    # Processes Claude must never drive. Lowercase exe names.
-    block_processes: tuple[str, ...] = (
+    # Programs Claude must never drive. On Windows lowercase exe names, on a Mac the app's name
+    # in lowercase as Finder shows it in English, with or without ".app".
+    block_processes: tuple[str, ...] = pick((
         "1password.exe", "bitwarden.exe", "keepass.exe", "keepassxc.exe", "lastpass.exe",
         "dashlane.exe", "enpass.exe", "proton pass.exe", "protonpass.exe", "nordpass.exe",
         "roboform.exe", "identities.exe", "keeperpasswordmanager.exe",
         "consent.exe", "credentialuibroker.exe", "logonui.exe",
         "sechealthui.exe", "securityhealthsystray.exe",
         "regedit.exe", "mmc.exe",
-    )
+    ), (
+        "passwords", "passwordsmenubarextra", "keychain access", "certificate assistant",
+        "1password", "1password 7", "1password 8", "bitwarden", "keepassxc", "keepassx",
+        "macpass", "strongbox", "strongbox pro", "keepassium", "lastpass", "dashlane", "enpass",
+        "proton pass", "nordpass", "roboform", "keeper password manager", "secrets", "elpass",
+        "buttercup", "padloc",
+        # What asks for the password or the fingerprint, and the login window
+        "securityagent", "coreautha", "coreauthui", "localauthenticationuiagent",
+        "keychain circle notification", "loginwindow",
+        "directory utility", "erase assistant",
+    ))
     # Apps where Enter means "send".
-    messaging_processes: tuple[str, ...] = (
+    messaging_processes: tuple[str, ...] = pick((
         "outlook.exe", "olk.exe", "hxoutlook.exe", "thunderbird.exe", "slack.exe", "ms-teams.exe",
         "teams.exe", "discord.exe", "whatsapp.exe", "whatsapp.root.exe", "telegram.exe",
         "signal.exe", "messenger.exe",
-    )
+    ), (  # In a Mac's mail apps Return only starts a new line.
+        "messages", "slack", "microsoft teams", "microsoft teams classic",
+        "microsoft teams (work or school)", "msteams", "discord", "discord ptb",
+        "discord canary", "whatsapp", "whatsapp web", "telegram", "telegram desktop",
+        "telegram lite", "signal", "messenger", "beeper", "beeper desktop", "texts", "element",
+        "wechat", "line", "kakaotalk", "viber", "skype", "skype for business", "webex",
+        "zoom.us", "google chat", "google messages", "mattermost", "rocket.chat", "zulip",
+        "wire", "threema", "session", "lark", "feishu", "dingtalk", "qq", "caprine", "ferdium",
+        "franz", "rambox", "front", "missive",
+    ))
     # Browser tab titles that mean the same thing (matched case-insensitively as substrings).
     messaging_titles: tuple[str, ...] = (
         "gmail", "outlook", "slack", "discord", "whatsapp", "messenger", "microsoft teams",
         "telegram", " / x", "twitter", "bluesky", "mastodon",
     )
-    # Email: here Ctrl+Enter and Alt+S send, and sending waits for a go-ahead. "mail" is in most
-    # webmail titles ("Inbox - Gmail", "Proton Mail"); the titles only count in a browser.
-    mail_processes: tuple[str, ...] = (
+    # Email: here Ctrl+Enter and Alt+S send (on a Mac Cmd+Return and Cmd+Shift+D), and sending
+    # waits for a go-ahead. "mail" is in most webmail titles ("Inbox - Gmail", "Proton Mail");
+    # the titles only count in a browser.
+    mail_processes: tuple[str, ...] = pick((
         "outlook.exe", "olk.exe", "hxoutlook.exe", "thunderbird.exe", "betterbird.exe",
         "mailclient.exe", "mailspring.exe", "mailbird.exe", "postbox.exe", "proton mail.exe",
         "superhuman.exe", "hey.exe", "missive.exe", "front.exe", "shortwave.exe",
         "spark desktop.exe", "notion mail.exe", "tutanota desktop.exe", "thebat64.exe",
-    )
+    ), (
+        "mail", "microsoft outlook", "outlook", "outlook (pwa)", "spark", "spark desktop",
+        "spark mail", "mimestream", "superhuman", "airmail", "airmail 5", "canary mail",
+        "thunderbird", "betterbird", "postbox", "mailmate", "em client", "mailspring",
+        "proton mail", "protonmail", "gmail", "yahoo mail", "fastmail", "icloud mail", "hey",
+        "missive", "front", "shortwave", "notion mail", "tuta mail", "tutanota desktop",
+        "newton", "edison mail", "polymail", "mailplane", "kiwi for gmail",
+    ))
     mail_titles: tuple[str, ...] = (
         "mail", "outlook", "inbox", "imbox", "superhuman", "roundcube", "missive", "shortwave",
     )
     # Clicking a control whose name matches one of these pauses with a countdown. One that
-    # sends waits instead, except in a chat app.
+    # sends waits instead, except in a chat app. Punctuation counts as a space: "don t save".
     review_words: tuple[str, ...] = (
         "send", "submit", "post", "publish", "reply", "reply all", "share", "tweet", "comment",
         "delete", "remove", "discard", "confirm", "i agree", "sign and send", "merge", "deploy",
@@ -87,6 +118,16 @@ class GuardianConfig:
         "envoyer", "supprimer", "publier", "installer",
         "enviar", "eliminar", "borrar", "publicar", "instalar", "excluir", "apagar",
         "invia", "elimina", "pubblica", "installa", "verzenden", "verwijderen", "installeren",
+        *pick((), (
+            "don t save", "revert changes", "delete data",
+            "nicht sichern", "in den papierkorb legen",
+            "ne pas enregistrer", "placer dans la corbeille", "mettre à la corbeille",
+            "no guardar", "trasladar a la papelera", "mover a la papelera",
+            "não salvar", "mover para o lixo", "non salvare", "non registrare",
+            "sposta nel cestino", "bewaar niet", "verplaats naar prullenmand",
+            "保存しない", "ゴミ箱に入れる", "不存储", "移到废纸篓", "저장 안 함", "휴지통으로 이동",
+            "effacer", "wis", "消去", "지우기",
+        )),
     )
     # ...and these wait for an explicit go-ahead.
     approve_words: tuple[str, ...] = (
@@ -114,6 +155,23 @@ class GuardianConfig:
         "pagar", "comprar", "realizar pedido", "finalizar compra",
         "eliminar definitivamente", "excluir definitivamente",
         "paga", "acquista", "compra", "effettua ordine", "betalen", "kopen",
+        *pick((), (
+            "erase", "empty bin", "delete immediately", "open anyway", "always allow",
+            "force quit", "restart now", "enable macros",
+            "papierkorb entleeren", "sofort löschen", "dennoch öffnen", "trotzdem öffnen",
+            "immer erlauben", "sofort beenden",
+            "vider la corbeille", "supprimer immédiatement", "ouvrir quand même",
+            "toujours autoriser", "forcer à quitter",
+            "vaciar papelera", "vaciar la papelera", "eliminar inmediatamente",
+            "abrir igualmente", "abrir de todos modos", "permitir siempre", "forzar salida",
+            "esvaziar lixo", "apagar imediatamente", "abrir mesmo assim", "forçar encerrar",
+            "vuota il cestino", "vuota cestino", "elimina subito", "apri comunque",
+            "inizializza", "consenti sempre", "uscita forzata",
+            "leeg prullenmand", "prullenmand legen", "verwijder direct", "open toch",
+            "ゴミ箱を空にする", "すぐに削除", "このまま開く",
+            "清倒废纸篓", "清空废纸篓", "立即删除", "仍要打开", "抹掉",
+            "휴지통 비우기", "즉시 삭제", "그래도 열기",
+        )),
     )
 
 
@@ -172,12 +230,20 @@ class Config:
         return CURSOR_MOVE_S[self.cursor_speed]
 
 
+def _mac_dir() -> Path:
+    return Path.home() / "Library" / "Application Support" / "tandem"
+
+
 def config_dir() -> Path:
+    if MAC:
+        return _mac_dir()
     base = os.environ.get("APPDATA") or str(Path.home())
     return Path(base) / "tandem"
 
 
 def data_dir() -> Path:
+    if MAC:
+        return _mac_dir()
     base = os.environ.get("LOCALAPPDATA") or str(Path.home())
     return Path(base) / "tandem"
 
@@ -193,6 +259,14 @@ class ConfigError(ValueError):
 def _check(name: str, value: Any, allowed: dict[str, Any]) -> None:
     if value not in allowed:
         raise ConfigError(f"{name} must be one of {sorted(allowed)}, got {value!r}")
+
+
+def _names(key: str, values: Any) -> tuple[str, ...]:
+    """A list from the [guardian] part. "Slack.app" and "slack" are the same program."""
+    low = (str(x).lower() for x in values)
+    if MAC and key.endswith("_processes"):
+        return tuple(x.strip().removesuffix(".app").removesuffix(".bundle") for x in low)
+    return tuple(low)
 
 
 def from_dict(data: dict[str, Any]) -> Config:
@@ -218,7 +292,7 @@ def from_dict(data: dict[str, Any]) -> Config:
         if gunknown:
             raise ConfigError(f"unknown [guardian] keys: {sorted(gunknown)}")
         cfg = replace(cfg, guardian=GuardianConfig(
-            **{k: tuple(str(x).lower() for x in v) for k, v in guardian_raw.items()}
+            **{k: _names(k, v) for k, v in guardian_raw.items()}
         ))
     _check("speed", cfg.speed, SPEED_NAMES)
     _check("cursor_speed", cfg.cursor_speed, CURSOR_MOVE_S)

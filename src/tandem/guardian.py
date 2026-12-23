@@ -1,5 +1,6 @@
 """The safety gate: every action is judged here, from what is under the pointer or focused,
-before it is sent. Pure Python, no Win32.
+before it is sent. Pure Python, no system calls. The tables that differ on a Mac are chosen by
+`names.pick`; what only a Mac has is in `_mac_rule`.
 
 Verdicts, mildest to strictest: ALLOW, REVIEW (countdown), APPROVE (explicit go-ahead),
 HANDOFF (the user does it), BLOCK (never). Blocks and hand-offs are checked first. Of the
@@ -16,6 +17,7 @@ from collections.abc import Iterable
 
 from .config import GuardianConfig
 from .contracts import CLICK_NAMES, Action, Review, TargetInfo, Verdict
+from .names import MAC, pick
 
 _NEVER = re.compile(r"(?!)")
 
@@ -65,69 +67,115 @@ _EMAILS_SOMEONE = re.compile(r"\b[Ee]-?mails (?=[A-Z])")  # "...and so emails Da
 _MAILS_ON = re.compile(  # said in a mail app
     r"^(?:reply|forward) |\b(?:repl(?:ies|ying) (?:to|all)|forward(?:s|ing)|go(?:es)? out)\b")
 
-_TEXT_MODIFIERS = frozenset({"shift"})
+# On a Mac option writes characters too: option+e is an accent.
+_TEXT_MODIFIERS = pick(frozenset({"shift"}), frozenset({"shift", "alt"}))
 # Keys with a name that still write a character.
 _TEXT_KEYS = frozenset({
     "space", "minus", "equal", "plus", "comma", "period", "slash", "semicolon", "apostrophe",
     "quote", "bracketleft", "bracketright", "backslash", "grave", *(f"kp_{n}" for n in range(10)),
 })
 _SAME_KEY = {"control": "ctrl", "ins": "insert", "del": "delete", "option": "alt", "win": "super",
-             "windows": "super", "cmd": "super", "command": "super", "meta": "super"}
-_NON_TEXT_MODIFIERS = frozenset(
+             "windows": "super", "cmd": "super", "command": "super", "meta": "super",
+             **pick({}, {"esc": "escape"})}
+_NON_TEXT_MODIFIERS = pick(frozenset(
     {"ctrl", "control", "alt", "cmd", "command", "super", "win", "windows", "meta", "option"}
-)
+), frozenset({"ctrl", "super"}))
 _ENTER_NAMES = frozenset({"return", "enter", "kp_enter"})
 _SEND_COMBOS = frozenset(
     frozenset({*mods, enter})
-    for enter in _ENTER_NAMES for mods in ((), ("ctrl",), ("control",))
+    for enter in _ENTER_NAMES for mods in ((), ("ctrl",), ("control",), *pick((), (("super",),)))
 )
+# With Return these send an email.
+_MAIL_MODIFIERS = pick(frozenset({"ctrl"}), frozenset({"ctrl", "super"}))
 
 # Where a window's title is the page's. A document called "Mail merge" is no mailbox.
-_BROWSERS = frozenset({
+_BROWSERS = pick(frozenset({
     "chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe", "opera_gx.exe",
     "vivaldi.exe", "arc.exe", "chromium.exe", "librewolf.exe", "waterfox.exe", "zen.exe",
     "floorp.exe", "duckduckgo.exe", "comet.exe", "dia.exe", "applicationframehost.exe",
     "msedgewebview2.exe", "",
-})
-_TERMINAL_PROCESSES = frozenset({
+}), frozenset({
+    "safari", "safari technology preview", "google chrome", "google chrome dev",
+    "google chrome for testing", "chromium", "microsoft edge", "microsoft edge dev", "firefox",
+    "firefox developer edition", "brave browser", "opera", "opera gx", "opera developer",
+    "opera air", "vivaldi", "arc", "dia", "zen", "zen browser", "librewolf", "waterfox", "floorp",
+    "duckduckgo", "comet", "chatgpt atlas", "orion", "orion rc", "sigmaos", "min", "helium",
+    "tor browser", "mullvad browser", "sidekick", "wavebox", "shift", "",
+}))
+_TERMINAL_PROCESSES = pick(frozenset({
     "cmd.exe", "powershell.exe", "pwsh.exe", "windowsterminal.exe", "wt.exe", "conhost.exe",
     "openconsole.exe", "bash.exe", "wsl.exe", "mintty.exe", "alacritty.exe", "wezterm-gui.exe",
     "powershell_ise.exe", "wezterm.exe", "ghostty.exe", "warp.exe", "tabby.exe", "hyper.exe",
     "rio.exe", "contour.exe", "kitty.exe", "putty.exe", "conemu.exe", "conemu64.exe",
     "mobaxterm.exe", "securecrt.exe", "git-bash.exe", "nu.exe", "ubuntu.exe", "debian.exe",
-})
+}), frozenset({
+    "terminal", "iterm", "iterm2", "warp", "warppreview", "ghostty", "kitty", "wezterm",
+    "wezterm-gui", "alacritty", "hyper", "tabby", "rio", "contour", "wave", "waveterm", "termius",
+    "cool-retro-term", "extraterm", "xterm", "x11", "xquartz", "prompt", "core shell",
+    "blink shell", "royal tsx", "securecrt", "powershell", "hammerspoon",
+}))
 # Editors with a terminal inside: there, the focused control says which one has the keys.
-_EDITOR_PROCESSES = frozenset({
+_EDITOR_PROCESSES = pick(frozenset({
     "code.exe", "code - insiders.exe", "vscodium.exe", "cursor.exe", "windsurf.exe",
     "devenv.exe", "idea64.exe", "pycharm64.exe", "webstorm64.exe", "rider64.exe",
     "goland64.exe", "clion64.exe", "phpstorm64.exe", "rubymine64.exe", "datagrip64.exe",
     "studio64.exe", "zed.exe", "trae.exe", "antigravity.exe", "positron.exe",
-})
+}), frozenset({
+    "visual studio code", "visual studio code - insiders", "code", "code - insiders",
+    "code - oss", "vscodium", "vscodium - insiders", "cursor", "windsurf", "windsurf - next",
+    "trae", "antigravity", "positron", "kiro", "void", "zed", "zed preview", "nova", "emacs",
+    "macvim", "vimr", "neovide", "jupyterlab", "rstudio", "eclipse", "fleet", "android studio",
+    "android studio preview", "intellij idea", "intellij idea ce", "intellij idea ultimate",
+    "intellij idea community edition", "pycharm", "pycharm ce", "pycharm professional edition",
+    "pycharm community edition", "webstorm", "rider", "goland", "clion", "phpstorm", "rubymine",
+    "rustrover", "datagrip", "dataspell", "aqua",
+}))
 _TERMINAL_NAME = re.compile(r"^\W*terminal\b(?!\.\w)", re.IGNORECASE)  # not "terminal.py"
 _CONSOLE_CLASS = "ConsoleWindowClass"  # python.exe, ssh.exe... in a window of their own
-_TERMINAL_ENTER = (frozenset({"ctrl", "m"}), frozenset({"ctrl", "j"}))
-_PASTE = (frozenset({"ctrl", "v"}), frozenset({"shift", "insert"}))
+_TERMINAL_ENTER = (frozenset({"ctrl", "m"}), frozenset({"ctrl", "j"}),
+                   *pick((), (frozenset({"ctrl", "o"}),)))
+_PASTE = (frozenset({pick("ctrl", "super"), "v"}), frozenset({"shift", "insert"}))
+_PASTING_CLICKS = pick(frozenset({"right_click", "middle_click"}), frozenset({"middle_click"}))
 # Places where a line of text can start a program: Start search, File Explorer's address bar,
 # the Run dialog and the address bar of every Open and Save dialog. Opening an app by name is
-# fine; a program file or a command line is not.
-_SEARCH = frozenset({"searchhost.exe", "searchapp.exe", "startmenuexperiencehost.exe"})
-_LAUNCHERS = _SEARCH | {"explorer.exe"}
+# fine; a program file or a command line is not. On a Mac: Spotlight and its like, Finder's
+# "Go to Folder" and "Connect to Server", and every Open and Save panel.
+_SEARCH = pick(frozenset({"searchhost.exe", "searchapp.exe", "startmenuexperiencehost.exe"}),
+               frozenset({"spotlight", "alfred", "raycast", "launchbar", "quicksilver"}))
+_LAUNCHERS = _SEARCH | {pick("explorer.exe", "finder")}
 _BOXES = frozenset({"edit", "combobox", "document"})
 # "File name:" in a Save and an Open dialog. A name in there is saved or opened, not run.
-_FILE_NAME_IDS = frozenset({"1001", "1148"})
-_PROGRAM_TYPES = (r"\.(?:exe|bat|cmd|ps1|vbs|vbe|jse|wsf|msi|msp|msix|msixbundle|appx|"
-                  r"appxbundle|hta|scr|cpl|msc|pif|jar|reg|lnk)\b")
+_FILE_NAME_IDS = pick(frozenset({"1001", "1148"}), frozenset({"saveAsNameTextField"}))
+_PROGRAM_TYPES = pick(
+    r"\.(?:exe|bat|cmd|ps1|vbs|vbe|jse|wsf|msi|msp|msix|msixbundle|appx|"
+    r"appxbundle|hta|scr|cpl|msc|pif|jar|reg|lnk)\b",
+    r"\.(?:app|command|tool|sh|zsh|bash|csh|ksh|pkg|mpkg|dmg|scpt|scptd|applescript|osax|workflow|"
+    r"action|shortcut|terminal|jar|kext|prefpane|saver|mobileconfig|inetloc|fileloc)\b")
 _PROGRAM_FILE = re.compile(
-    rf"[\w)%\"-]{_PROGRAM_TYPES}"
-    r"|[\\/][^\\/\r\n]*\.js\b"  # a path to a script; "node.js" is a product
-    r"|\\[^\\/\r\n]*\.com\b",  # an old program in a folder; "example.com" is a web page
+    rf"[\w)%\"-]{_PROGRAM_TYPES}" + pick(
+        r"|[\\/][^\\/\r\n]*\.js\b"  # a path to a script; "node.js" is a product
+        r"|\\[^\\/\r\n]*\.com\b",  # an old program in a folder; "example.com" is a web page
+        ""),
     re.IGNORECASE)
-_PROGRAM_ITEM = re.compile(rf"(?:{_PROGRAM_TYPES}|\.js|\.com)$", re.IGNORECASE)
-_RUNNER = re.compile(
+# In Finder's lists the date, size and kind come after the name.
+_PROGRAM_ITEM = re.compile(pick(rf"(?:{_PROGRAM_TYPES}|\.js|\.com)$",
+                                rf"{_PROGRAM_TYPES}(?=\s|$)"), re.IGNORECASE)
+_RUNNER = re.compile(pick(
     r"(?:^|[\\/])(?:(?P<shell>powershell|pwsh|bash|wsl|wt)|(?P<tool>cmd|comspec%|reg|curl|winget|"
     r"ftp|ssh|pythonw?|py|node|perl|ruby)|"
     r"wscript|cscript|mshta|rundll32|regsvr32|msiexec|certutil|bitsadmin|schtasks|conhost|"
-    r"""forfiles|wmic)["']?(?:\s+|(?=/))(?P<rest>\S.*)$""", re.IGNORECASE)
+    r"""forfiles|wmic)["']?(?:\s+|(?=/))(?P<rest>\S.*)$""",
+    r"(?:^|\bs?bin/)(?:(?P<shell>bash|zsh|dash|ksh|t?csh|pwsh|powershell)|(?P<tool>sh|fish|"
+    r"python[\d.]*|node|deno|bun|perl|ruby|php|swift|curl|wget|ssh|scp|nc|open|say|git|brew|npm|"
+    r"npx|pip3?|uvx?|make|security|defaults|installer|screen|env|eval|exec|source|kill|find)|"
+    r"osascript|launchctl|sudo|xattr|spctl|csrutil|dscl|hdiutil|diskutil|tccutil|nvram|chmod|"
+    r"chown|killall|pkill|systemsetup|networksetup|scutil|crontab|nohup|rm|mkfifo|softwareupdate)"
+    r"""["']?\s+(?P<rest>\S.*)$"""), re.IGNORECASE)
+# Alfred and Raycast take a command after ">". A link that isn't to a web page starts its app:
+# "smb://", "ssh://", "shortcuts://run-shortcut".
+_ALSO_RUNS = pick(_NEVER, re.compile(
+    r"^\s*>\s*\S|^\s*(?!https?:)[a-z][a-z0-9+.-]{0,40}://", re.IGNORECASE))
+_WEB_HOST = pick(_NEVER, re.compile(r"\bhttps?://[^/\s]*", re.IGNORECASE))  # "https://linear.app"
 _LEADING_PUNCT = re.compile(r"^\W+")
 # A shell takes any words after it, except the ones people search for: "PowerShell ISE".
 _PRODUCT_WORDS = re.compile(
@@ -137,6 +185,8 @@ _PRODUCT_WORDS = re.compile(
     re.IGNORECASE)
 _ARGUMENTS = re.compile(r"(?:^|\s)[-/]\S|[\\:/\"'|;&]")
 _DIALOG_CLASS = "#32770"
+_DIALOG_CLASSES = pick(frozenset({_DIALOG_CLASS}),
+                       frozenset({"AXSheet", "AXDialog", "AXSystemDialog"}))
 _RUN_FIELD_IDS = frozenset({"1001", "12298"})  # the Run dialog's "Open:" box
 _OK_ID = "1"
 _POINTER_STEPS = frozenset(CLICK_NAMES) | {
@@ -164,6 +214,30 @@ _LOOKALIKES = str.maketrans(
     "\u0430\u0432\u0441\u0435\u04bb\u0456\u0458\u043a\u043c\u043d\u043e\u0440\u051b\u0455\u0442\u0443\u0445"
     "\u03b1\u03b2\u03b5\u03b9\u03ba\u03bd\u03bf\u03c1\u03c4\u03c5\u03c7\u03c2",
     "abcehijkmhopqstyx" "abeikvoptuxc")
+
+
+# --------------------------------------------------------------------------- only on a Mac
+
+_COPIES = re.compile(r"(?: \d+| copy| beta| canary| nightly)+$")
+# What asks for the password is a "SecurityAgent.bundle".
+_BUNDLE = re.compile(pick(r"\.exe$", r"\.(?:app|bundle)$"))
+# They draw a part of another app's window.
+_HELPER = pick(_NEVER, re.compile(r"com\.apple\.|safari web content|.* helper(?: \(.*\))?$"))
+_DELETES = frozenset({"backspace", "delete"})
+# "Open": Return in Finder only renames.
+_FINDER_OPENS = (frozenset({"super", "o"}), frozenset({"super", "down"}))
+_ROWS = frozenset({"listitem", "treeitem", "dataitem", "text", "image", "edit"})
+# With the focus on one of these Space presses it. Return needn't.
+_TAKES_SPACE = _BUTTONS | {"checkbox", "radiobutton"}
+_SCRIPT_APPS = frozenset({"script editor", "script debugger", "automator", "shortcuts",
+                          "keyboard maestro"})
+# macOS asks there whether an app may be opened, or may see or control something.
+_SYSTEM_QUESTIONS = frozenset({"coreservicesuiagent", "usernotificationcenter",
+                               "universalaccessauthwarn"})
+_SETTINGS = frozenset({"system settings", "system preferences"})
+# Not to be switched there: these are for looking around.
+_LOOKS_AROUND = _ROWS | {"hyperlink", "tab", "tabitem", "tree", "list", "table", "scrollbar",
+                         "pane", "window", "toolbar"}
 
 
 def luhn_ok(digits: str) -> bool:
@@ -202,6 +276,108 @@ def _squash(text: str) -> str:
     return _SPACES.sub(" ", _PUNCT.sub(" ", _fold(text))).strip()
 
 
+# Lists of apps in Privacy & Security. Each opens as a pane of its own: "Camera".
+_APP_LISTS = (
+    "full disk access", "input monitoring", "screen & system audio recording",
+    "screen recording", "system audio recording", "automation", "app management",
+    "developer tools", "remote desktop", "files & folders", "files and folders", "camera",
+    "microphone", "location services", "contacts", "calendars", "photos", "reminders",
+    "speech recognition", "homekit", "local network", "media & apple music", "motion & fitness",
+    "passkeys access for web browsers",
+    "festplattenvollzugriff", "bildschirmaufnahme", "ortungsdienste", "kontakte", "kalender",
+    "fotos", "erinnerungen", "kamera", "mikrofon", "spracherkennung", "dateien & ordner",
+    "lokales netzwerk",
+    "accès complet au disque", "service de localisation", "calendriers", "rappels", "caméra",
+    "reconnaissance vocale", "fichiers et dossiers", "réseau local", "automatisation",
+    "acceso total al disco", "localización", "contactos", "calendarios", "recordatorios",
+    "cámara", "micrófono", "reconocimiento de voz", "archivos y carpetas", "red local",
+    "automatización",
+    "serviços de localização", "contatos", "calendários", "lembretes", "câmera", "microfone",
+    "reconhecimento de voz", "arquivos e pastas", "rede local", "automação",
+    "accesso completo al disco", "localizzazione", "contatti", "calendari", "foto",
+    "promemoria", "fotocamera", "microfono", "riconoscimento vocale", "file e cartelle",
+    "rete locale", "automazione",
+    "locatievoorzieningen", "contacten", "herinneringen", "microfoon", "spraakherkenning",
+    "bestanden en mappen", "lokaal netwerk", "automatisering",
+    "フルディスクアクセス", "位置情報サービス", "連絡先", "カレンダー", "写真", "リマインダー",
+    "カメラ", "マイク", "音声認識", "ファイルとフォルダ", "ローカルネットワーク",
+    "オートメーション", "完全磁盘访问权限", "定位服务", "通讯录", "日历", "照片", "提醒事项",
+    "摄像头", "麦克风", "语音识别", "文件与文件夹", "本地网络", "自动化",
+)
+# Panes of System Settings, by the title of its window.
+_PRIVATE_PANES = _compile_words((
+    *_APP_LISTS,
+    "privacy", "security", "password", "passwords", "touch id", "users & groups", "wallet",
+    "device management", "profiles", "filevault", "lockdown mode",
+    "datenschutz", "sicherheit", "passwort", "passwörter", "benutzer:innen & gruppen",
+    "benutzer & gruppen",
+    "confidentialité", "sécurité", "mot de passe", "mots de passe", "utilisateurs et groupes",
+    "privacidad", "seguridad", "contraseña", "contraseñas", "usuarios y grupos",
+    "privacidade", "segurança", "senha", "senhas", "usuários e grupos",
+    "sicurezza", "utenti e gruppi",
+    "beveiliging", "wachtwoord", "wachtwoorden", "gebruikers en groepen",
+    "プライバシーとセキュリティ", "パスワード", "Touch IDとパスワード", "ユーザとグループ",
+    "隐私与安全性", "密码", "触控 ID 与密码", "用户与群组", "隱私權與安全性", "密碼",
+    "개인정보 보호 및 보안", "암호", "конфиденциальность", "безопасность",
+))
+# This is also where text is made larger. The list of apps that may control the Mac is the one
+# with switches in it, and buttons to add and remove one.
+_ACCESSIBILITY = (
+    "accessibility", "bedienungshilfen", "accessibilité", "accesibilidad", "acessibilidade",
+    "accessibilità", "toegankelijkheid", "アクセシビリティ", "辅助功能", "輔助使用", "손쉬운 사용",
+)
+_ACCESS_PANES = _compile_words(_ACCESSIBILITY)
+_ADDS_OR_REMOVES = _compile_words((
+    "add", "remove", "hinzufügen", "entfernen", "ajouter", "supprimer", "retirer", "añadir",
+    "agregar", "eliminar", "adicionar", "remover", "aggiungi", "rimuovi", "elimina", "voeg toe",
+    "verwijder", "追加", "削除", "添加", "移除", "加入", "추가", "제거",
+))
+# A button that only opens such a list says how many are in it: "Camera, 3 apps".
+_OPENS_LIST = _compile_words((*_APP_LISTS, *_ACCESSIBILITY, "bluetooth", "focus"))
+_THEN_STATUS = re.compile(r"\s*[,\u060c\u3001]\s*(?=\S)")
+_WINDOW_BUTTONS = _compile_words((
+    "back", "go back", "forward", "go forward", "close", "close button", "minimize",
+    "minimize button", "zoom", "zoom button", "full screen", "full screen button",
+    "search", "suchen", "rechercher", "buscar", "cerca", "zoek", "検索", "搜索", "검색",
+))
+_SAYS_NO = _compile_words((
+    "cancel", "don t allow", "deny", "done", "not now", "later", "close", "no",
+    "abbrechen", "nicht erlauben", "ablehnen", "fertig", "annuler", "ne pas autoriser",
+    "refuser", "terminé", "cancelar", "no permitir", "não permitir", "listo", "annulla",
+    "non consentire", "fine", "annuleer", "sta niet toe", "gereed",
+    "キャンセル", "許可しない", "完了", "取消", "不允许", "完成", "취소", "허용 안 함", "완료",
+))
+_RUN_WORDS = _compile_words((
+    "run", "play", "ausführen", "exécuter", "ejecutar", "executar", "esegui", "voer uit",
+    "実行", "运行", "執行", "실행",
+))
+_OPEN_WORDS = _compile_words((
+    "open", "öffnen", "ouvrir", "abrir", "apri", "開く", "打开", "打開", "열기",
+))
+# In the Apple menu. "Log Out" goes on with the user's name.
+_ENDS_SESSION = _compile_words((
+    "restart", "shut down", "sleep", "lock screen", "neustart", "ausschalten", "ruhezustand",
+    "bildschirm sperren", "redémarrer", "éteindre", "suspendre l activité",
+    "verrouiller l écran", "reiniciar", "apagar equipo", "bloquear pantalla", "desligar",
+    "bloquear tela", "riavvia", "spegni", "blocca schermo", "herstart", "zet uit",
+    "vergrendel scherm", "再起動", "システム終了", "画面をロック", "重新启动", "关机",
+    "锁定屏幕", "재시동", "시스템 종료", "화면 잠금",
+))
+_LOGS_OUT = _compile_words((
+    "log out", "force quit", "fermer la session de", "cerrar sesión de",
+    "encerrar sessão de", "log uit",
+))
+
+
+def _app(process: str) -> str:
+    """A program's name as the rules compare it. On a Mac "Slack.app", "slack" and a second
+    copy called "Slack 2" are one."""
+    low = process.lower()
+    if not MAC:
+        return low
+    return _COPIES.sub("", _BUNDLE.sub("", _one_line(unicodedata.normalize("NFC", low))))
+
+
 def normalize_name(name: str) -> str:
     """Lowercase, cut at the first '(' / ' - ' / ':', drop punctuation, collapse spaces."""
     low = _fold(name)
@@ -215,11 +391,25 @@ def normalize_name(name: str) -> str:
 
 
 # Where the program's name isn't what people call it.
-_APP_NAMES = {
+_APP_NAMES = pick({
     "olk.exe": "Outlook", "hxoutlook.exe": "Mail", "msedge.exe": "Edge", "winword.exe": "Word",
     "powerpnt.exe": "PowerPoint", "ms-teams.exe": "Teams", "whatsapp.root.exe": "WhatsApp",
     "whatsapp.exe": "WhatsApp", "mailclient.exe": "eM Client", "mspaint.exe": "Paint",
-}
+}, {
+    "microsoft outlook": "Outlook", "microsoft word": "Word", "microsoft excel": "Excel",
+    "microsoft powerpoint": "PowerPoint", "microsoft edge": "Edge", "msteams": "Teams",
+    "microsoft teams": "Teams", "microsoft teams (work or school)": "Teams",
+    "whatsapp": "WhatsApp", "iterm": "iTerm", "iterm2": "iTerm", "wezterm": "WezTerm",
+    "wezterm-gui": "WezTerm", "textedit": "TextEdit", "facetime": "FaceTime", "imovie": "iMovie",
+    "garageband": "GarageBand", "quicktime player": "QuickTime Player", "chatgpt": "ChatGPT",
+    "zoom.us": "Zoom", "vscodium": "VSCodium", "intellij idea": "IntelliJ IDEA",
+    "pycharm": "PyCharm", "github desktop": "GitHub Desktop", "keepassxc": "KeePassXC",
+    "securityagent": "the macOS password window", "coreautha": "the macOS password window",
+    "coreauthui": "the macOS password window",
+    "localauthenticationuiagent": "the macOS password window",
+    "loginwindow": "the macOS login window", "coreservicesuiagent": "a macOS question",
+    "usernotificationcenter": "a macOS question", "universalaccessauthwarn": "a macOS question",
+})
 
 
 def _app_name(*targets: TargetInfo | None) -> str:
@@ -227,8 +417,11 @@ def _app_name(*targets: TargetInfo | None) -> str:
         if t is None:
             continue
         if t.process_name:
-            known = _APP_NAMES.get(t.process_name.lower())
-            return known or t.process_name.removesuffix(".exe").strip().title() or t.process_name
+            if _HELPER.match(t.process_name.lower()):
+                continue
+            known = _APP_NAMES.get(_app(t.process_name))
+            stem = _BUNDLE.sub("", t.process_name)
+            return known or stem.strip().title() or t.process_name
         if t.window_title:
             return t.window_title
     return "this app"
@@ -288,20 +481,39 @@ def needs_focus(action: Action, foreground: TargetInfo) -> bool:
     """Whether the executor has to look up the focused control to have this step judged."""
     if judges_focus(action):
         return True
-    # Into an editor's terminal, or its text?
-    return (foreground.process_name.lower() in _EDITOR_PROCESSES
-            and _has(_combo(action), _TERMINAL_ENTER))
+    app, combo = _app(foreground.process_name), _combo(action)
+    # Into an editor's terminal, or its text? In Finder: files, or a name being typed?
+    return (app in _EDITOR_PROCESSES and _has(combo, _TERMINAL_ENTER)) or (
+        MAC and app in ("finder", "") and (_deletes_files(combo) or _has(combo, _FINDER_OPENS)))
+
+
+def _deletes_files(combo: frozenset[str]) -> bool:
+    return "super" in combo and bool(combo & _DELETES)
+
+
+def _places(action: Action, target: TargetInfo | None,
+            foreground: TargetInfo) -> tuple[TargetInfo, ...]:
+    """The windows to judge a step by. On a Mac some take the keys while another app stays in
+    front: Spotlight, a terminal that drops down from the top."""
+    if not MAC or target is None or not target.process_name:
+        return (foreground,)
+    app = _app(target.process_name)
+    if app == _app(foreground.process_name) or _HELPER.match(app):
+        return (foreground,)
+    if app in _SEARCH or action.name in _POINTER_STEPS:
+        return (target,)
+    return (target, foreground)
 
 
 def starts_programs(process_name: str, window_class: str) -> bool:
     """Whether Enter in a text box of this window can run what is in the box."""
-    return process_name.lower() in _LAUNCHERS or window_class == _DIALOG_CLASS
+    return _app(process_name) in _LAUNCHERS or window_class in _DIALOG_CLASSES
 
 
 def is_command_line(text: str) -> bool:
-    """Whether Windows would run something else than an app of that name."""
+    """Whether the system would run something else than an app of that name."""
     for line in text.splitlines():
-        if _PROGRAM_FILE.search(line):
+        if _PROGRAM_FILE.search(_WEB_HOST.sub("", line)) or _ALSO_RUNS.search(line):
             return True
         m = _RUNNER.search(_LEADING_PUNCT.sub("", line))
         if m is None:
@@ -323,15 +535,26 @@ def _is_run_dialog(target: TargetInfo | None, foreground: TargetInfo) -> bool:
             and target.automation_id in _RUN_FIELD_IDS))
 
 
+def _opens_list(button: TargetInfo) -> bool:
+    """"Camera, 3 apps", but not "Camera" or "Allow, Camera"."""
+    if button.automation_id.endswith("_Navigator"):  # what macOS 15 calls them
+        return True
+    parts = _THEN_STATUS.split(_fold(button.name), maxsplit=1)
+    return len(parts) == 2 and bool(_OPENS_LIST.fullmatch(parts[0].strip()))
+
+
 def _kind(t: TargetInfo) -> str:
     return t.control_type.removesuffix("Control").lower()
+
+
+def _one_line(name: str) -> str:
+    return _SPACES.sub(" ", "".join(c for c in name if unicodedata.category(c) != "Cf")).strip()
 
 
 def _shown(name: str, because: str = "") -> str:
     """A control's name as the card shows it: one line, nothing invisible, not endless, and
     always with the words it was stopped for."""
-    line = _SPACES.sub(" ", "".join(
-        c for c in name if unicodedata.category(c) != "Cf")).strip()
+    line = _one_line(name)
     if len(line) <= 90:
         return line
     short = f"{line[:60]} … {line[-25:]}"
@@ -358,10 +581,10 @@ def _chat_title(names: Iterable[str]) -> re.Pattern[str]:
 class Guardian:
     def __init__(self, cfg: GuardianConfig, own_pid: int) -> None:
         self._own_pid = own_pid
-        self._block = frozenset(p.lower() for p in cfg.block_processes)
-        self._messaging_procs = frozenset(p.lower() for p in cfg.messaging_processes)
+        self._block = frozenset(_app(p) for p in cfg.block_processes)
+        self._messaging_procs = frozenset(_app(p) for p in cfg.messaging_processes)
         self._messaging_titles = tuple(t.lower() for t in cfg.messaging_titles if t)
-        self._mail_procs = frozenset(p.lower() for p in cfg.mail_processes)
+        self._mail_procs = frozenset(_app(p) for p in cfg.mail_processes)
         self._mail_titles = tuple(t.lower() for t in cfg.mail_titles if t)
         # "Gmail" or "Acme Mail", but not a channel called "email-team"
         self._mailbox_re = re.compile(
@@ -375,13 +598,16 @@ class Guardian:
     def is_messaging(self, foreground: TargetInfo | None) -> bool:
         if foreground is None:
             return False
-        if foreground.process_name.lower() in self._messaging_procs:
+        app = _app(foreground.process_name)
+        if app in self._messaging_procs:
             return True
+        if MAC and app in self._mail_procs:  # Return starts a new line, whatever the subject
+            return False
         title = foreground.window_title.lower() or foreground.name.lower()
         return any(t in title for t in self._messaging_titles)
 
     def is_mail(self, foreground: TargetInfo) -> bool:
-        app = foreground.process_name.lower()
+        app = _app(foreground.process_name)
         title = foreground.window_title.lower() or foreground.name.lower()
         return app in self._mail_procs or (
             app in _BROWSERS and any(t in title for t in self._mail_titles)
@@ -389,7 +615,7 @@ class Guardian:
 
     def _is_chat(self, place: TargetInfo) -> bool:
         """Surely a chat, and not an email about one."""
-        app = place.process_name.lower()
+        app = _app(place.process_name)
         title = place.window_title.lower() or place.name.lower()
         if app in self._mail_procs:
             return False
@@ -403,7 +629,7 @@ class Guardian:
         if target is None:
             return foreground
         place = target if target.window_title else foreground
-        return place if target.process_name.lower() in ("", place.process_name.lower()) else None
+        return place if _app(target.process_name) in ("", _app(place.process_name)) else None
 
     def _waits_to_send(self, target: TargetInfo | None, foreground: TargetInfo) -> bool:
         """Whether something sent here waits for a go-ahead. Only what is surely a chat gets by
@@ -437,6 +663,9 @@ class Guardian:
 
     @staticmethod
     def elevated_review(t: TargetInfo) -> Review:
+        if MAC:
+            return Review(Verdict.HANDOFF, f"macOS doesn't let tandem control {_app_name(t)}. "
+                                           "Do this step yourself.")
         return Review(
             Verdict.HANDOFF,
             f"{_app_name(t)} is running as administrator, so Windows won't let tandem "
@@ -463,7 +692,7 @@ class Guardian:
 
         # 2. apps Claude never operates
         for t in (target, foreground):
-            if t is not None and t.process_name.lower() in self._block:
+            if t is not None and _app(t.process_name) in self._block:
                 return Review(Verdict.BLOCK, f"Claude doesn't operate {_app_name(t)}")
 
         # 2b. windows of elevated processes: Windows drops our input to them (UIPI)
@@ -499,6 +728,9 @@ class Guardian:
                     Verdict.HANDOFF,
                     f'"{target.name or target.automation_id}" is a secret field; you type this one',
                 )
+
+        if MAC and (handed := self._handed_over(action, target, foreground)):
+            return Review(Verdict.HANDOFF, handed)
 
         # 5. steps the user gets to see first
         rule = self._asking_rule(action, target, foreground)
@@ -546,8 +778,10 @@ class Guardian:
         self, action: Action, target: TargetInfo | None, foreground: TargetInfo
     ) -> Review | None:
         """The strictest fixed rule that wants the user to look first, whatever Claude said."""
-        found = [r for r in (self._command_rule(action, target, foreground),
-                             self._send_rule(action, foreground),
+        places = _places(action, target, foreground)
+        found = [r for r in (*(self._command_rule(action, target, p) for p in places),
+                             *(self._mac_rule(action, target, p) for p in places if MAC),
+                             *(self._send_rule(action, p) for p in places),
                              self._button_rule(action, target, foreground),
                              # last: on a tie, the reason that says more wins
                              self._unknown_field_rule(action, target, foreground)) if r is not None]
@@ -574,15 +808,15 @@ class Guardian:
                       foreground: TargetInfo) -> Review | None:
         """Terminals run what is typed or pasted, the Run dialog runs anything, Start and the
         address bar run command lines, Shift+Delete is final."""
-        app = foreground.process_name.lower()
+        app = _app(foreground.process_name)
         console = foreground.window_class == _CONSOLE_CLASS
         terminal = app in _TERMINAL_PROCESSES or console or (
             app in _EDITOR_PROCESSES and target is not None
             and bool(_TERMINAL_NAME.search(target.name)))
         combo = _combo(action)
-        if combo == {"super", "r"}:
+        if combo == {"super", "r"} and not MAC:
             return Review(Verdict.APPROVE, "Opens the Run dialog")
-        if combo == {"shift", "delete"}:
+        if combo == {"shift", "delete"} and not MAC:
             return Review(Verdict.APPROVE, "permanent delete (Shift+Delete)")
         run_dialog = _is_run_dialog(target, foreground)
         clicks, presses = action.name in _PRESSES_POINTER, _presses_focused_button(action)
@@ -591,15 +825,15 @@ class Guardian:
             return Review(Verdict.APPROVE, f"Runs a command in {_app_name(foreground)}")
         # A pasted line break runs the line, and nobody has seen what is on the clipboard.
         if (terminal and pastes) or (
-                action.name in ("right_click", "middle_click") and target is not None
-                and (target.process_name.lower() in _TERMINAL_PROCESSES
+                action.name in _PASTING_CLICKS and target is not None
+                and (_app(target.process_name) in _TERMINAL_PROCESSES
                      or (console and target.process_id == foreground.process_id))
                 and _kind(target) not in {"button", "splitbutton", "menuitem", "tabitem",
                                           "hyperlink"}):
             return Review(Verdict.APPROVE, f"Pastes into {_app_name(target, foreground)}, which "
                                            "can run commands")
         if (clicks and target is not None and _kind(target) == "menuitem"
-                and target.process_name.lower() in _TERMINAL_PROCESSES
+                and _app(target.process_name) in _TERMINAL_PROCESSES
                 and normalize_name(target.name).startswith("paste")):
             return Review(Verdict.APPROVE, f"Pastes into {_app_name(target)}, which can run "
                                            "commands")
@@ -620,7 +854,7 @@ class Guardian:
                 and (enter or action.name in ("double_click", "triple_click"))
                 and _PROGRAM_ITEM.search(name)):
             return Review(Verdict.APPROVE, f'Opens the program "{_shown(name)}"')
-        if (foreground.window_class == _DIALOG_CLASS and not run_dialog and target is not None
+        if (foreground.window_class in _DIALOG_CLASSES and not run_dialog and target is not None
                 and _kind(target) in _BOXES and target.automation_id in _FILE_NAME_IDS):
             return None
         # Enter runs whatever the box holds by then, however it got there. Where the box can't
@@ -630,18 +864,150 @@ class Guardian:
         if enter or (typed and box is None):
             for line in (typed, (box or "") + typed):  # typed over what was there, or after it
                 if is_command_line(line):
-                    return Review(Verdict.APPROVE, f'Can run "{_shown(line)}" from here')
+                    can = pick("run", "open")
+                    return Review(Verdict.APPROVE, f'Can {can} "{_shown(line)}" from here')
         if pastes and box is None and target is not None and _kind(target) in _BOXES:
-            return Review(Verdict.APPROVE, f"Pastes into {_app_name(foreground)}, which can run "
-                                           "commands")
+            return Review(Verdict.APPROVE, f"Pastes into {_app_name(foreground)}, which can "
+                                           f"{pick('run commands', 'open programs')}")
+        return None
+
+    @staticmethod
+    def _handed_over(action: Action, target: TargetInfo | None, foreground: TargetInfo) -> str:
+        """Why the user does this one: it is in System Settings, where it says which apps may
+        see or control what, or passwords. '' if not; looking around in there is fine."""
+        if action.name not in _PRESSES_POINTER and not _presses_focused_button(action):
+            return ""
+        place = target if target is not None and target.window_title else foreground
+        if _app(place.process_name) not in _SETTINGS or (
+                target is not None
+                and _app(target.process_name) not in ("", _app(place.process_name))):
+            return ""
+        yours = "Privacy, security and password settings are yours to change"
+        title, kind = _fold(place.window_title).strip(), _kind(target) if target else ""
+        name = _squash(target.name) if target else ""
+        if title and not _PRIVATE_PANES.search(title):
+            switches = kind == "checkbox" or (
+                kind in _BUTTONS and _ADDS_OR_REMOVES.fullmatch(name))
+            return yours if switches and _ACCESS_PANES.search(title) else ""
+        # Return presses the main button of a sheet, wherever the focus is.
+        in_sheet = _presses_enter(action) and foreground.window_class in _DIALOG_CLASSES
+        if target is not None and not in_sheet and (
+                kind in _LOOKS_AROUND or _WINDOW_BUTTONS.fullmatch(name)
+                or _WINDOW_BUTTONS.fullmatch(_squash(target.automation_id))  # in any language
+                or (kind in _BUTTONS and _opens_list(target))):
+            return ""
+        return yours if title else ("Can't tell which settings these are, and those for privacy "
+                                    "and passwords are yours to change")
+
+    @classmethod
+    def _mac_rule(cls, action: Action, target: TargetInfo | None,
+                  place: TargetInfo) -> Review | None:
+        """What only a Mac has: its own shortcuts and questions, Finder, apps that run scripts."""
+        app, combo = _app(place.process_name), _combo(action)
+        clicks, presses = action.name in _PRESSES_POINTER, _presses_focused_button(action)
+        enter = _presses_enter(action)
+        kind = _kind(target) if target is not None else ""
+        name = _squash(target.name) if target is not None else ""
+        if rule := cls._shortcut_rule(combo, target, place):
+            return rule
+        # Space presses the button that has the focus, Return the main one, whichever has it.
+        if app in _SYSTEM_QUESTIONS and enter:
+            return Review(Verdict.APPROVE, "Presses the main button of a macOS question")
+        if app in _SYSTEM_QUESTIONS and (clicks or presses) and not _SAYS_NO.fullmatch(name):
+            if presses or kind in _FULL_NAME or not name:
+                return Review(Verdict.APPROVE, f'Answers a macOS question: "{_shown(target.name)}"'
+                              if target is not None and name else "Answers a macOS question")
+            return None
+        if target is None:
+            opens = app == "finder" and _has(combo, _FINDER_OPENS)
+            return Review(Verdict.REVIEW, "Opens what is selected in Finder") if opens else None
+        if (clicks or presses) and kind == "menuitem" and (
+                _ENDS_SESSION.fullmatch(name) or _LOGS_OUT.match(name)):
+            return Review(Verdict.APPROVE, f'Chooses "{_shown(target.name)}" from the menu')
+        if (app in _SCRIPT_APPS and (clicks or presses) and kind in _FULL_NAME
+                and _RUN_WORDS.match(name)):
+            return Review(Verdict.APPROVE, f"Runs a script in {_app_name(place)}")
+        if app == "finder" and (rule := cls._finder_rule(action, target)):
+            return rule
+        # A browser only describes its pages when asked to, and may not have yet.
+        if app in _EDITOR_PROCESSES and not name and kind not in _BUTTONS and (
+                enter or _pastes(action) or _has(combo, _TERMINAL_ENTER)):
+            return Review(Verdict.REVIEW, f"Can't tell whether this goes to {_app_name(place)}'s "
+                                          "terminal")
+        if enter and app == "disk utility":  # its main button is "Erase"
+            return Review(Verdict.APPROVE, "Can erase a disk")
+        dialog = place.window_class in _DIALOG_CLASSES
+        # Not every alert says that it is one. In a web page Return does press what has the focus.
+        if enter and kind in _TAKES_SPACE and (dialog or app not in _BROWSERS):
+            return Review(Verdict.REVIEW, "Return can press this window's main button"
+                          + (f', not "{_shown(target.name)}"' if name else ""))
+        if enter and (kind == "window" or (dialog and kind not in _BOXES)):
+            return Review(Verdict.REVIEW, "Return presses this window's main button")
+        if enter and kind == "pane" and not name:
+            return Review(Verdict.REVIEW, "Can't tell what this key press lands on")
+        return None
+
+    @staticmethod
+    def _shortcut_rule(combo: frozenset[str], target: TargetInfo | None,
+                       place: TargetInfo) -> Review | None:
+        if "super" not in combo:
+            return None
+        app, dialog = _app(place.process_name), place.window_class in _DIALOG_CLASSES
+        if {"ctrl", "q"} <= combo:
+            return Review(Verdict.APPROVE, "Locks the screen")
+        if {"shift", "q"} <= combo:
+            return Review(Verdict.APPROVE, "Logs you out of this Mac")
+        if {"alt", "escape"} <= combo:
+            if "shift" in combo:
+                return Review(Verdict.APPROVE, f"Force quits {_app_name(place)}")
+            return Review(Verdict.REVIEW, "Opens the window that force quits apps")
+        if "r" in combo and app in _SCRIPT_APPS:
+            return Review(Verdict.APPROVE, f"Runs a script in {_app_name(place)}")
+        if combo == {"super", "d"} and dialog:
+            return Review(Verdict.REVIEW, "Can throw away what isn't saved")
+        if not _deletes_files(combo):
+            return None
+        if app in ("finder", ""):
+            if "shift" in combo:
+                return Review(Verdict.APPROVE, "Empties the Trash")
+            if "alt" in combo:
+                return Review(Verdict.APPROVE, "Deletes this for good, not to the Trash")
+            if target is None or _kind(target) not in _BOXES:
+                return Review(Verdict.REVIEW, "Moves this to the Trash")
+        if app == "mail" and "shift" in combo:
+            return Review(Verdict.APPROVE, "Erases deleted emails for good")
+        return Review(Verdict.REVIEW, "Can throw away what isn't saved") if dialog else None
+
+    @staticmethod
+    def _finder_rule(action: Action, target: TargetInfo) -> Review | None:
+        """Opening something in Finder: files are fine, programs wait."""
+        name, kind = _one_line(target.name), _kind(target)
+        double = action.name in ("double_click", "triple_click")
+        if double or _has(_combo(action), _FINDER_OPENS):
+            if _PROGRAM_ITEM.search(name):
+                return Review(Verdict.APPROVE, f'Opens the program "{_shown(name)}"')
+            if kind in _BOXES and not double:  # a name being typed: the caret moves
+                return None
+            if kind in _ROWS and name:
+                return None
+            if not double or (kind in _ROWS and not name):
+                return Review(Verdict.REVIEW, "Opens what is selected in Finder, and tandem "
+                                              "can't tell what that is")
+        if (kind == "menuitem" and _OPEN_WORDS.fullmatch(_squash(target.name))
+                and (action.name in _PRESSES_POINTER or _presses_focused_button(action))):
+            return Review(Verdict.REVIEW, "Opens what is selected in Finder")
         return None
 
     def _send_rule(self, action: Action, foreground: TargetInfo) -> Review | None:
         """Enter in a messaging app sends the message (Shift+Enter is only a new line). In an
-        email it is a new line too, and Ctrl+Enter or Alt+S sends."""
+        email it is a new line too, and Ctrl+Enter or Alt+S sends. On a Mac Cmd+Return does, and
+        in its mail apps Cmd+Shift+D; Option+S only writes a character there."""
         combo = _combo(action)
+        mac_app = MAC and _app(foreground.process_name) in self._mail_procs
         if self.is_mail(foreground) and (
-                combo == {"alt", "s"} or ("ctrl" in combo and combo & _ENTER_NAMES)):
+                (combo == {"alt", "s"} and not mac_app)
+                or (combo & _MAIL_MODIFIERS and combo & _ENTER_NAMES)
+                or (mac_app and {"super", "shift", "d"} <= combo)):
             return Review(Verdict.APPROVE, f"{_shown(action.text or '')} sends the email in "
                                            f"{_app_name(foreground)}", mail=True)
         sends = _presses_enter(action) and (

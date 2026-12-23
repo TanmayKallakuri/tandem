@@ -1,4 +1,4 @@
-"""Physical screen pixels <-> Qt logical coordinates, one monitor at a time.
+"""Screen space <-> Qt logical coordinates, one monitor at a time.
 
 Everything outside the UI speaks physical pixels on the virtual desktop (the process is
 per-monitor DPI aware v2). Qt speaks logical coordinates: per screen, Qt 6 on Windows
@@ -14,6 +14,9 @@ Pairing: ``QScreen.name()`` equals ``MONITORINFOEXW.szDevice`` (``\\\\.\\DISPLAY
 some displays, but Qt reports the EDID friendly name (``DELL U2720Q``) for others, so we
 fall back to matching origins, then sizes.
 
+A Mac speaks points everywhere, and so does Qt there. Read "physical" as points: the scale is
+1 however sharp the screen is.
+
 Everything above ``qt_screen_maps`` is pure and unit-tested.
 """
 
@@ -26,9 +29,11 @@ from typing import TYPE_CHECKING
 
 from tandem.contracts import Point, Rect
 from tandem.host import native
+from tandem.names import MAC
 
 if TYPE_CHECKING:
     from PySide6.QtGui import QScreen
+    from PySide6.QtWidgets import QWidget
 
 FPoint = tuple[float, float]
 FRect = tuple[float, float, float, float]  # x, y, width, height (Qt style), logical
@@ -201,6 +206,11 @@ def contains_point(r: Rect, p: Point, *, slack: int = 0) -> bool:
 # --------------------------------------------------------------------------- Qt glue
 
 
+def scale_of(window: QWidget) -> float:
+    """Physical pixels per logical one where ``window`` is."""
+    return 1.0 if MAC else window.devicePixelRatioF() or 1.0
+
+
 def qt_screen_maps() -> list[ScreenMap]:
     """Current screens, paired with Win32 monitors. Needs a QGuiApplication."""
     from PySide6.QtGui import QGuiApplication
@@ -212,7 +222,7 @@ def qt_screen_maps() -> list[ScreenMap]:
             name=s.name(),
             geometry=(g.x(), g.y(), g.width(), g.height()),
             available=(a.x(), a.y(), a.width(), a.height()),
-            dpr=float(s.devicePixelRatio()),
+            dpr=1.0 if MAC else float(s.devicePixelRatio()),
         ))
     return match_screens(infos, native.enum_monitors())
 

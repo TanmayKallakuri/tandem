@@ -9,6 +9,8 @@ from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from typing import TYPE_CHECKING, Any
 
+from tandem.names import MAC
+
 if TYPE_CHECKING:
     import numpy as np
 
@@ -17,6 +19,7 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 QUIET_DB, LOUD_DB = -58.0, -14.0  # what counts as silence and as a full-height line
+MIC_ANSWER_S = 60.0  # how long to wait for an answer to the Mac's microphone question
 
 
 def loudness(frame: np.ndarray) -> float:
@@ -42,12 +45,15 @@ class LevelMeter:
         self._thread = ThreadPoolExecutor(1, thread_name_prefix="tandem-setup-audio")
         self._stream: Any = None
         self._peak = 0.0
+        self._turn = 0  # of the latest open or close: an older one stops waiting
 
     def open(self, name: str) -> Future[bool]:
-        """Listen to the microphone called ``name`` ("" = Windows default) instead."""
-        return self._thread.submit(self._open, name)
+        """Listen to the microphone called ``name`` ("" = the default one) instead."""
+        self._turn += 1
+        return self._thread.submit(self._open, name, self._turn)
 
     def close(self) -> Future[None]:
+        self._turn += 1
         return self._thread.submit(self._close)
 
     def run[T](self, fn: Callable[[], T]) -> Future[T]:
@@ -63,8 +69,14 @@ class LevelMeter:
         peak, self._peak = self._peak, 0.0
         return peak
 
-    def _open(self, name: str) -> bool:
+    def _open(self, name: str, turn: int) -> bool:
         self._close()
+        if MAC and self._factory is None:
+            from tandem.mac.speech import microphone_allowed
+
+            # a stream opened without permission would only ever be silent
+            if not microphone_allowed(MIC_ANSWER_S, lambda: turn != self._turn):
+                return False
         stream = None
         try:
             from .session import _default_stream_factory, find_input_device

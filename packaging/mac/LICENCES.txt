@@ -1,0 +1,30 @@
+What is in tandem.app, and under which licences
+
+tandem itself is under the licence in the "tandem" folder. It is an independent project, not made
+by or affiliated with Anthropic.
+
+Qt and PySide6 (folders pyside6-essentials and shiboken6)
+  Used under the GNU Lesser General Public License version 3. You may replace these libraries
+  with your own build: they are separate files in Contents/Frameworks/PySide6 and
+  Contents/Frameworks/shiboken6 of the app. After that, sign your copy again, or macOS won't
+  open it:
+    codesign --force --deep --sign - /Applications/tandem.app
+  Source code:
+    https://download.qt.io/official_releases/qt/6.12/6.12.1/
+    https://download.qt.io/official_releases/QtForPython/
+  Qt includes third-party code, listed at https://doc.qt.io/qt-6/licenses-used-in-qt.html
+
+Python (folder python)
+  From python.org, with OpenSSL, SQLite, libffi and others listed in its licence file.
+
+PyInstaller (folder pyinstaller)
+  The small program that starts tandem and its Python. Its licence lets it be part of any app.
+
+Other code inside ctranslate2
+  spdlog, fmt, Ruy, cpuinfo and others, with their licences in ctranslate2-third-party.txt.
+
+Left out on purpose
+  The "av" package, because it carries GPL libraries. A small stand-in of our own takes its place.
+
+The packages, each with its licence text in the folder of its name:
+

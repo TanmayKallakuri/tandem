@@ -10,7 +10,7 @@ import pytest
 
 from tandem import brain as brain_mod
 from tandem.brain import KEEP_FRAMES, Brain, to_screen_shape
-from tandem.config import Config
+from tandem.config import Config, preferences_path
 from tandem.contracts import (
     Action,
     BatchOutcome,
@@ -21,6 +21,7 @@ from tandem.contracts import (
     Verdict,
 )
 from tandem.control import Control
+from tandem.names import pick
 
 from .fakes import (
     FakeExecutor,
@@ -32,6 +33,7 @@ from .fakes import (
     HangingReviewer,
     make_frame,
 )
+from .marks import with_claude_code
 
 JPEG = b"\xff\xd8fakejpeg"
 
@@ -541,7 +543,7 @@ async def test_annotate_nothing_to_do_without_frame_or_clear(env):
 @pytest.fixture
 def appdata(tmp_path, monkeypatch):
     monkeypatch.setenv("APPDATA", str(tmp_path))
-    return tmp_path / "tandem" / "preferences.md"
+    return preferences_path()
 
 
 async def test_remember_appends(env, appdata):
@@ -743,6 +745,7 @@ def test_a_word_sent_as_a_key_is_not_logged():
     assert "hunter2" not in _why_failed(failed)
 
 
+@with_claude_code
 def test_claude_code_never_gets_an_api_key(env, monkeypatch, tmp_path):
     """The SDK copies our whole environment and lays ``env`` over it."""
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
@@ -815,6 +818,7 @@ async def test_done_is_ignored_while_a_steer_is_pending(env):
     assert "also save it" in text_of(res)  # the steer is delivered instead
 
 
+@with_claude_code
 async def test_concurrent_connects_make_one_client(env, monkeypatch):
     made = []
 
@@ -923,6 +927,7 @@ def drain(env, monkeypatch):
     return env
 
 
+@with_claude_code
 async def test_drain_timeout_closes_client_and_finishes_done(drain, monkeypatch):
     monkeypatch.setattr(brain_mod, "DRAIN_TIMEOUT_S", 0.2)
     started = time.monotonic()
@@ -935,6 +940,7 @@ async def test_drain_timeout_closes_client_and_finishes_done(drain, monkeypatch)
     assert not drain.watch.armed
 
 
+@with_claude_code
 async def test_stop_during_drain_does_not_interrupt_and_reports_ok(drain, monkeypatch):
     monkeypatch.setattr(brain_mod, "DRAIN_TIMEOUT_S", 5)
     t = asyncio.ensure_future(drain.brain.run_task("write a note"))
@@ -952,6 +958,7 @@ async def test_stop_during_drain_does_not_interrupt_and_reports_ok(drain, monkey
     assert drain.surface.states()[-1] is SessionState.DONE
 
 
+@with_claude_code
 async def test_stop_before_finish_still_interrupts(drain, monkeypatch):
     class Slow(DrainClient):
         async def query(self, prompt):
@@ -1154,7 +1161,8 @@ def test_header_front_window_on_other_monitor():
     assert "front window is on monitor" not in Brain._header(FrameMeta(frame, here, True, 0, mons))
     note = Brain._header(FrameMeta(frame, there, True, 0, mons))
     assert "front window is on monitor 2" in note and "monitor: 2" in note
-    assert "super+shift" in note and "Monitors: 1* 2560x1600 (you are here), 2 3840x2160" in note
+    assert pick("super+shift", "Window menu") in note
+    assert "Monitors: 1* 2560x1600 (you are here), 2 3840x2160" in note
 
 
 async def test_steer_after_done_is_a_new_request_not_lost(env):

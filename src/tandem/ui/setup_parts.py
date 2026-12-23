@@ -171,6 +171,16 @@ class Button(QPushButton):
         self.setFont(theme.font(14, weight=QFont.Weight.DemiBold if primary
                                 else QFont.Weight.Medium))
         self.setAttribute(Qt.WidgetAttribute.WA_Hover)
+        # or a Mac's style makes room for its own button around ours
+        self.setAttribute(Qt.WidgetAttribute.WA_LayoutUsesWidgetRect)
+        self.setAttribute(Qt.WidgetAttribute.WA_MacShowFocusRect, False)  # ours is enough
+
+    def set_primary(self, primary: bool) -> None:
+        self._primary = primary
+        self.setFont(theme.font(14, weight=QFont.Weight.DemiBold if primary
+                                else QFont.Weight.Medium))
+        self.updateGeometry()
+        self.update()
 
     def sizeHint(self) -> QSize:
         w = QFontMetricsF(self.font()).horizontalAdvance(self.text())
@@ -295,6 +305,113 @@ class TaskRow(QAbstractButton):
         p.end()
 
 
+class AccessRow(QWidget):
+    """Something a Mac has to allow: why, whether it does, and a button until it does."""
+
+    PAD, TEXT_X, SIDE = 13.0, 50.0, 146.0  # SIDE: the column with the button
+    DRAW_S = 0.35  # the check mark, once it's allowed
+    TICK = (QPointF(-4.4, 0.4), QPointF(-1.3, 3.5), QPointF(4.6, -3.6))
+
+    def __init__(self, title: str, body: str, width: int, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._title, self._body, self._hint = title, body, ""
+        self._title_font = theme.font(15, weight=QFont.Weight.DemiBold)
+        self._body_font = theme.font(13)
+        self.allowed = False
+        self._t0: float | None = None
+        self.button = Button("Allow", primary=True, parent=self)
+        self._frame = QTimer(self)
+        self._frame.setInterval(16)
+        self._frame.timeout.connect(self._tick)
+        self.setFixedWidth(width)
+        self._describe()
+
+    def set_state(self, allowed: bool, *, hint: str = "", button: str = "Allow") -> None:
+        """``hint`` is what to do next, shown until it's allowed."""
+        if allowed and not self.allowed and theme.motion_enabled() and self.isVisible():
+            self._t0 = time.monotonic()
+            self._frame.start()
+        self.allowed, self._hint = allowed, "" if allowed else hint
+        self.button.setText(button)
+        self.button.setVisible(not allowed)
+        self._describe()
+
+    def _describe(self) -> None:
+        self.setAccessibleName(f"{self._title}: {'allowed' if self.allowed else 'not allowed yet'}")
+        self.setAccessibleDescription(f"{self._body} {self._hint}".strip())
+        self.button.setAccessibleName(f"{self.button.text()}: {self._title}")
+        self.setFixedHeight(math.ceil(self._hint_y() + (
+            4 + wrapped_height(self._hint, self._body_font, self._room()) if self._hint else 0)
+            + self.PAD))
+        self.button.resize(self.button.sizeHint())
+        self.button.move(round(self.width() - self.PAD - self.button.width()),
+                         (self.height() - self.button.height()) // 2)
+        self.update()
+
+    def _room(self) -> float:
+        return self.width() - self.TEXT_X - self.SIDE - self.PAD
+
+    def _hint_y(self) -> float:
+        return self.PAD + 22 + wrapped_height(self._body, self._body_font, self._room())
+
+    def sizeHint(self) -> QSize:
+        return self.size()
+
+    def _tick(self) -> None:
+        if self._t0 is None or time.monotonic() - self._t0 >= self.DRAW_S:
+            self._t0 = None
+            self._frame.stop()
+        self.update()
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        pal = theme.palette()
+        p = _painter(self)
+        p.setPen(QPen(pal.edge, 1.0))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 11, 11)
+        self._mark(p, pal)
+        left = int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        p.setFont(self._title_font)
+        p.setPen(pal.text)
+        p.drawText(QRectF(self.TEXT_X, self.PAD, self.width() - self.TEXT_X - self.PAD, 21), left,
+                   self._title)
+        p.setFont(self._body_font)
+        p.setPen(pal.text_2)
+        p.drawText(QRectF(self.TEXT_X, self.PAD + 22, self._room(), self.height()), WRAP,
+                   self._body)
+        p.setPen(pal.text)
+        p.drawText(QRectF(self.TEXT_X, self._hint_y() + 4, self._room(), self.height()), WRAP,
+                   self._hint)
+        if self.allowed:
+            p.setPen(pal.text_2)
+            p.drawText(QRectF(0, 0, self.width() - self.PAD - 8, self.height()),
+                       int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter), "Allowed")
+        p.end()
+
+    def _mark(self, p: QPainter, pal: theme.Palette) -> None:
+        """An empty ring, then a check mark drawn in one stroke in your colour: you said yes."""
+        at = 1.0 if self._t0 is None else theme.ease_out_cubic(
+            (time.monotonic() - self._t0) / self.DRAW_S)
+        p.save()
+        p.translate(26, self.PAD + 11)
+        if not self.allowed:
+            p.setPen(QPen(pal.text_3, 1.5))
+            p.drawEllipse(QPointF(0, 0), 8.6, 8.6)
+        else:
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(pal.you)
+            p.drawEllipse(QPointF(0, 0), 9.4, 9.4)
+            a, b, c = self.TICK
+            p.setPen(QPen(pal.paper, 2.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
+                          Qt.PenJoinStyle.RoundJoin))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            line = [a, a + (b - a) * min(at / 0.35, 1.0)]
+            if at > 0.35:
+                line.append(b + (c - b) * ((at - 0.35) / 0.65))
+            p.drawPolyline(line)
+        p.restore()
+
+
 class Picker(QComboBox):
     """A drop-down in tandem's colours."""
 
@@ -304,6 +421,7 @@ class Picker(QComboBox):
         self.setFont(theme.font(14))
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setAttribute(Qt.WidgetAttribute.WA_Hover)
+        self.setAttribute(Qt.WidgetAttribute.WA_LayoutUsesWidgetRect)
 
     def restyle(self) -> None:
         pal = theme.palette()

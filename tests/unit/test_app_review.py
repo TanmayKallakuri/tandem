@@ -19,9 +19,11 @@ from tandem.app import App
 from tandem.config import Config
 from tandem.contracts import SessionState, Verdict
 from tandem.control import Control
+from tandem.takeover import WatchLogic
 from tandem.tips import SpeedTip
 from tandem.voice.intents import IntentKind, classify
-from tandem.watchdog import WatchLogic
+
+from .marks import windows_only
 
 
 class Surface:
@@ -65,6 +67,7 @@ def make_app(*, running=False) -> App:
     app._applying = app._settling = app.tray_server = None
     app.speed_tip, app.speed_card = SpeedTip(), None
     app.on_task_done = None
+    app.hooks_ok = True
     return app
 
 
@@ -408,6 +411,7 @@ async def test_shutdown_waits_for_the_task_before_closing_the_brain():
     assert order == ["task done", "brain closed"]
 
 
+@windows_only
 def test_prompt_echo_keeps_real_requests_against_the_real_prompt(monkeypatch):
     from tandem.voice.tts import is_prompt_echo
 

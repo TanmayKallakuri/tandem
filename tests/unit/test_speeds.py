@@ -21,6 +21,7 @@ from tandem.tips import FILE, TELL_AFTER, SpeedTip
 from tandem.ui.composer import SPEEDS, Composer
 from tandem.ui.speed_card import SpeedCard
 
+from .marks import windows_only
 from .test_app_review import make_app
 
 
@@ -173,7 +174,8 @@ async def test_the_card_makes_way_for_other_windows(rig, what, monkeypatch):
     rig.app.composer.open = lambda: seen.append(card.isVisible())
     monkeypatch.setattr(app_mod, "SetupWindow", lambda *_: SimpleNamespace(
         closed=SimpleNamespace(connect=lambda slot: None),
-        begin=lambda: seen.append(card.isVisible())))
+        begin=lambda: seen.append(card.isVisible()), isVisible=lambda: True,
+        winId=lambda: 0))
     getattr(rig.app, what)()
     assert seen == [False] and rig.app.speed_card is None
 
@@ -254,6 +256,7 @@ async def test_instant_commands_count_too(rig, ok, mid_task, counts):
     assert rig.app.speed_tip.commands == counts
 
 
+@windows_only
 async def test_a_speed_that_cannot_be_saved_still_holds(rig, monkeypatch):
     def fail(changes):
         raise PermissionError

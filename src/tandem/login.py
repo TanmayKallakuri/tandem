@@ -20,9 +20,11 @@ import io
 import json
 import logging
 import os
+import platform
 import re
 import shutil
 import socket
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -37,6 +39,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import data_dir
+from .names import MAC, pick
 
 log = logging.getLogger(__name__)
 
@@ -46,6 +49,19 @@ ANT_URL = ("https://github.com/anthropics/anthropic-cli/releases/download/"
 ANT_ZIP_SHA256 = "f7939f540bcba336a404c1655629ace58bc4e4ac555174d5bbc7435ff815f014"
 ANT_EXE_SHA256 = "bc8f6ce96d9bdd42f41c743d38b564bb20c772a73dc473e0f84649855317105f"
 MAX_DOWNLOAD = 40_000_000
+_EXE = pick(".exe", "")
+# The same release for a Mac, by the processor tandem runs on. The hashes of the zips are
+# those in the release's ant_<version>_checksums.txt.
+if MAC:
+    _arch, ANT_ZIP_SHA256, ANT_EXE_SHA256 = {
+        "arm64": ("arm64",
+                  "fe9359bdb60c0e3c5cfa8c26dc868be9e1e5aca08b2c89dd3f0e0374239563e3",
+                  "dbd38c1b3025f526faad9dc7f93f70453ecc1813175ffb7488a215a762c1699c"),
+        "x86_64": ("amd64",
+                   "bdb2a8a8f0645a7de080f7f9b57779052a94b6cab2d19b20127969f8aead756e",
+                   "52b29f26ad91f1d613213c8740e8ecb9cbbdacba45a81ec33e35d9f093de69b6"),
+    }[platform.machine()]
+    ANT_URL = ANT_URL.replace("windows_amd64", f"macos_{_arch}")
 
 PROFILE = "tandem"
 API_URL = "https://api.anthropic.com"
@@ -93,6 +109,12 @@ class Login:
         return {"config": config, "base_url": API_URL}
 
 
+def _private(path: Path, mode: int = 0o700) -> None:
+    """On a Mac, for this user only. Windows' own rules for the user's folder do that."""
+    if MAC:
+        path.chmod(mode)
+
+
 def saved_login() -> Login | None:
     try:
         return Login(_config_file().stat().st_mtime_ns) if _tokens_file().is_file() else None
@@ -115,15 +137,25 @@ def find_ant() -> Path | None:
     """The copy the installer brought, or the one tandem downloaded. Checked every time: it
     lies where any program of this user could have replaced it."""
     installed = Path(sys.executable).parent.parent / "tools" / "ant.exe"
-    downloaded = data_dir() / "tools" / f"ant-{ANT_VERSION}.exe"
+    downloaded = data_dir() / "tools" / f"ant-{ANT_VERSION}{_EXE}"
     for exe in (installed, downloaded):
         if _sha256(exe) == ANT_EXE_SHA256:
             return exe
     return None
 
 
+def _trust() -> ssl.SSLContext | None:
+    """A packaged Python on a Mac finds no certificates of its own, so ask macOS, which also
+    knows those a company or a virus scanner added."""
+    if not MAC:
+        return None
+    import truststore  # comes with the Anthropic SDK
+
+    return truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+
+
 def _fetch(url: str) -> bytes:
-    with urllib.request.urlopen(url, timeout=30) as response:
+    with urllib.request.urlopen(url, timeout=30, context=_trust()) as response:
         data: bytes = response.read(MAX_DOWNLOAD + 1)
     return data
 
@@ -137,15 +169,17 @@ def get_ant(fetch: Callable[[str], bytes] = _fetch) -> Path:
     if hashlib.sha256(archive).hexdigest() != ANT_ZIP_SHA256:
         raise ValueError("the downloaded login tool isn't the expected file")
     with zipfile.ZipFile(io.BytesIO(archive)) as packed:
-        program = packed.read("ant.exe")
+        program = packed.read(f"ant{_EXE}")
     if hashlib.sha256(program).hexdigest() != ANT_EXE_SHA256:
         raise ValueError("the unpacked login tool isn't the expected file")
-    target = data_dir() / "tools" / f"ant-{ANT_VERSION}.exe"
+    target = data_dir() / "tools" / f"ant-{ANT_VERSION}{_EXE}"
     target.parent.mkdir(parents=True, exist_ok=True)
+    _private(target.parent)
     fd, tmp = tempfile.mkstemp(dir=target.parent, prefix="ant-", suffix=".tmp")
     try:
         with os.fdopen(fd, "wb") as fh:
             fh.write(program)
+        _private(Path(tmp))  # and runnable
         os.replace(tmp, target)
     except BaseException:
         with contextlib.suppress(OSError):
@@ -167,6 +201,7 @@ def _ant_env(folder: Path) -> dict[str, str]:
 
 def _side_folder(prefix: str) -> Path:
     login_dir().mkdir(parents=True, exist_ok=True)
+    _private(login_dir())  # everything of the login is below it
     return Path(tempfile.mkdtemp(dir=login_dir(), prefix=prefix))
 
 
@@ -193,6 +228,7 @@ def _keep(folder: Path) -> None:
     _config_file(folder).write_text(json.dumps(config), encoding="utf-8")
     _move(_tokens_file(folder), _tokens_file())
     _move(_config_file(folder), _config_file())
+    _private(_tokens_file(), 0o600)
 
 
 def _discard(folder: Path, run: Callable[..., Any]) -> bool:
@@ -241,7 +277,14 @@ def _free_port() -> int:
 
 
 def _open_page(url: str) -> None:
-    os.startfile(url)
+    """Raises OSError if nothing opens it."""
+    if not MAC:
+        os.startfile(url)  # type: ignore[attr-defined,unused-ignore]
+        return
+    try:
+        subprocess.run(["/usr/bin/open", url], check=True, capture_output=True, timeout=20)
+    except subprocess.SubprocessError as exc:
+        raise OSError("the page didn't open") from exc
 
 
 class BrowserLogin:

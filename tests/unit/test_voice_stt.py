@@ -13,6 +13,8 @@ from tandem.voice.stt import (
     resolve_device,
 )
 
+from .marks import windows_only
+
 
 @pytest.mark.parametrize(
     ("raw", "dur", "want"),
@@ -95,6 +97,7 @@ def test_load_failure_reported():
         t.transcribe(np.zeros(16000, dtype=np.float32))
 
 
+@windows_only
 def test_cuda_failure_falls_back_to_cpu():
     calls = []
 
@@ -132,6 +135,7 @@ def test_hotwords_off_by_default_because_they_swallow_the_wake_phrase():
     assert VoiceConfig().hotwords == ""
 
 
+@windows_only
 def test_cuda_transcribe_error_rebuilds_on_cpu_once():
     built = []
 
@@ -149,6 +153,7 @@ def test_cuda_transcribe_error_rebuilds_on_cpu_once():
     assert t.device == "cpu" and t.ready
 
 
+@windows_only
 def test_cpu_rebuild_failure_is_recorded():
     class Broken(FakeModel):
         def transcribe(self, audio, **kw):
@@ -192,6 +197,7 @@ def test_window_is_cut_only_when_the_sound_fits():
     assert fit_window(padded, CPU_WINDOW_S).shape == (80, 3000)
 
 
+@windows_only
 def test_cpu_limits_retries_and_gpu_keeps_the_defaults():
     for device, expected in (("cpu", (0.0, 0.4)), ("cuda", None)):
         model = FakeModel("open notepad")
@@ -200,6 +206,7 @@ def test_cpu_limits_retries_and_gpu_keeps_the_defaults():
         assert model.kwargs.get("temperature") == expected
 
 
+@windows_only
 def test_early_look_never_waits_and_is_cpu_only():
     audio = np.zeros(16000, dtype=np.float32)
     model = FakeModel("Hey Claude, open")

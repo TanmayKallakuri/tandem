@@ -17,6 +17,7 @@ from typing import Any
 
 import numpy as np
 
+from tandem.names import MAC
 from tandem.voice.tts import is_prompt_echo
 
 log = logging.getLogger("tandem.voice.stt")
@@ -42,6 +43,8 @@ def clean_transcript(text: str, duration_s: float) -> str:
 
 
 def has_nvidia_gpu() -> bool:
+    if MAC:  # no CUDA on a Mac: don't even load the runtime to ask
+        return False
     try:
         import ctranslate2
 
@@ -52,13 +55,18 @@ def has_nvidia_gpu() -> bool:
 
 def has_cuda_libraries() -> bool:
     """Whether NVIDIA's cuBLAS can be found: from pip ([gpu]) or installed on the PC."""
+    if MAC:
+        return False
     register_cuda_dlls()  # puts the ones from pip on PATH, where this looks
     return bool(ctypes.util.find_library("cublas64_12"))
 
 
 def resolve_device(device: str) -> str:
     """An NVIDIA card is only used if its libraries are there too. Without them the large
-    model would be downloaded (1.6 GB) and loaded, only to fail on the first sentence."""
+    model would be downloaded (1.6 GB) and loaded, only to fail on the first sentence.
+    A Mac always uses its processor, whatever the settings say."""
+    if MAC:
+        return "cpu"
     if device != "auto":
         return device
     return "cuda" if has_nvidia_gpu() and has_cuda_libraries() else "cpu"
@@ -123,7 +131,12 @@ def _default_factory(model: str, device: str, compute: str) -> Any:
 
     cls = ShortWindowModel if device == "cpu" else WhisperModel
     # 8 threads measured fastest with 16 logical CPUs for small/base models
-    return cls(model, device=device, compute_type=compute, cpu_threads=CPU_THREADS)
+    threads = CPU_THREADS
+    if MAC:
+        from tandem.mac.speech import performance_cores
+
+        threads = performance_cores()
+    return cls(model, device=device, compute_type=compute, cpu_threads=threads)
 
 
 class Transcriber:

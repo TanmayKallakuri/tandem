@@ -3,7 +3,8 @@ it, and a first small task.
 
 An ordinary window on purpose: logging in happens in the browser, so they need to switch
 away and find this again. It opens by itself the first time, and later from
-"Setup…" in the tray menu or ``tandem setup``.
+"Setup…" in tandem's menu or ``tandem setup``. A Mac has one page more, about what macOS has
+to allow, and that is where it opens when something is missing.
 
 It only draws and asks. What it learns and writes goes through ``tandem.onboarding``; what
 it changes in the running app goes through ``SetupHost``.
@@ -17,16 +18,19 @@ from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
-from PySide6.QtCore import QEvent, Qt, QUrl, Signal
+from PySide6.QtCore import QEvent, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import (
     QCloseEvent,
     QDesktopServices,
     QFont,
     QGuiApplication,
+    QHideEvent,
     QKeyEvent,
+    QKeySequence,
     QPainter,
     QPaintEvent,
     QPalette,
+    QShortcut,
     QShowEvent,
 )
 from PySide6.QtWidgets import (
@@ -45,17 +49,36 @@ from tandem import onboarding
 from tandem.config import Config
 from tandem.host import autostart, credentials, native
 from tandem.login import BrowserLogin, LoginResult, LogoutResult, log_out, saved_login
+from tandem.names import COMPUTER, KEY_STORE, MAC, SYSTEM, TRAY, pick
 from tandem.onboarding import Changes, Hearing, KeyCheck, Mic, PlanState, PlanStatus
 from tandem.ui import theme, wording
-from tandem.ui.setup_parts import Button, Choice, Glyph, Picker, Road, TaskRow, VoiceLine
+from tandem.ui.setup_parts import (
+    AccessRow,
+    Button,
+    Choice,
+    Glyph,
+    Picker,
+    Road,
+    TaskRow,
+    VoiceLine,
+)
 from tandem.voice.meter import LevelMeter
+
+if MAC:
+    from tandem.mac import front, permissions
+    from tandem.mac.permissions import Permission
 
 log = logging.getLogger(__name__)
 
 WIDTH, HEIGHT, MARGIN = 640, 656, 48
 COL = WIDTH - 2 * MARGIN
-STOPS = ("Welcome", "Claude", "Approvals", "Voice", "Try it", "Done")
+STOPS: tuple[str, ...] = ("Welcome", "Claude", "Approvals", "Voice", "Try it", "Done")
 WELCOME, CLAUDE, APPROVALS, VOICE, TRY, DONE = range(6)
+LET_IN = -1  # a page only a Mac has
+if MAC:
+    STOPS = ("Welcome", "Access", "Claude", "Approvals", "Voice", "Try it", "Done")
+    WELCOME, LET_IN, CLAUDE, APPROVALS, VOICE, TRY, DONE = range(7)
+ACCESS_EVERY_MS = 1000  # macOS doesn't tell when they flip a switch, so look
 LOOK_AT_IT_S = 3.0  # let them see the result of the first task before we're back
 CLAUDE_CODE_URL = "https://claude.com/claude-code"
 CONSOLE_URL = "https://platform.claude.com/keys/api-keys"
@@ -63,7 +86,7 @@ BILLING_URL = "https://platform.claude.com/spending/billing"
 PLAN_CREDITS_URL = "https://platform.claude.com/docs/en/about-claude/api-credits-for-subscribers"
 
 TASKS = (
-    "Open Notepad and write a haiku about Mondays",
+    f"Open {pick('Notepad', 'TextEdit')} and write a haiku about Mondays",
     "Open Calculator and work out 18% of 240",
     "Show me where to change my wallpaper",
 )
@@ -89,9 +112,9 @@ LOGIN_PROBLEMS = {
 LOGIN_REFUSED = ("You logged in, but Anthropic refused tandem's test request, so tandem logged "
                  "out again. Check in the Claude Console that your account can use the API.")
 LOGIN_RAN_OUT = "Your login ran out. Log in again to keep using it."
-LOGGED_OUT_HERE = ("Logged out on this PC. Anthropic couldn't be told, so the login may stay valid "
-                   "there until it runs out.")
-LOGIN_STAYS = "The login couldn't be deleted from this PC. Try again in a moment."
+LOGGED_OUT_HERE = (f"Logged out on this {COMPUTER}. Anthropic couldn't be told, so the login may "
+                   "stay valid there until it runs out.")
+LOGIN_STAYS = f"The login couldn't be deleted from this {COMPUTER}. Try again in a moment."
 
 
 class SetupHost(Protocol):
@@ -104,6 +127,10 @@ class SetupHost(Protocol):
 
     async def run_setup_task(self, task: str) -> bool:
         """Do one task the way the composer would. True if it finished."""
+        ...
+
+    def relaunch(self) -> bool:
+        """A Mac only: quit and open again, with Setup. False if that can't be done now."""
         ...
 
 
@@ -131,6 +158,7 @@ class SetupServices:
     mics: Callable[[], list[Mic]] = onboarding.current_mics
     hearing: Callable[[], Hearing] = onboarding.hearing
     model_ready: Callable[[Hearing], bool] = onboarding.speech_model_ready
+    is_done: Callable[[], bool] = onboarding.is_done
     mark_done: Callable[[], None] = onboarding.mark_done
     can_start_at_login: Callable[[], bool] = autostart.available
     starts_at_login: Callable[[], bool] = autostart.enabled
@@ -152,9 +180,9 @@ def plan_line(status: PlanStatus | None) -> str:
         return ("Claude Code is signed in, but not with a Claude plan, so its use may be "
                 "billed to that account.")
     if status.state is PlanState.SIGNED_OUT:
-        return "Claude Code isn't signed in on this PC yet."
+        return f"Claude Code isn't signed in on this {COMPUTER} yet."
     if status.state is PlanState.MISSING:
-        return "This needs Claude Code, which isn't on this PC."
+        return f"This needs Claude Code, which isn't on this {COMPUTER}."
     if status.state is PlanState.NO_SDK:
         return ("This tandem was installed without Claude Code support. Use an API key, or "
                 "install tandem[cli].")
@@ -163,19 +191,31 @@ def plan_line(status: PlanStatus | None) -> str:
 
 def hearing_line(kind: Hearing | None, model_ready: bool) -> str:
     if kind is None:
-        return "Checking what this PC can do…"
+        return f"Checking what this {COMPUTER} can do…"
     if kind is Hearing.GPU:
         text = ("Your graphics card will do the listening, so Claude hears you almost at "
                 "once. It needs about 20 seconds to warm up after each start.")
         size = "1.6 GB"
     elif kind is Hearing.CPU:
-        text = "Your processor will do the listening: allow about two seconds a sentence."
+        text = pick(
+            "Your processor will do the listening: allow about two seconds a sentence.",
+            "Your Mac's processor will do the listening: allow a few seconds a sentence.")
         size = "500 MB"
     else:
         text = ("Your processor will do the listening. Your NVIDIA card would be faster; the "
                 "README says how to set it up.")
         size = "500 MB"
     return text if model_ready else f"{text} The first start downloads {size}."
+
+
+def access_line(missing: list[str], *, again: bool) -> str:
+    """``missing``: what Claude can't do yet. ``again``: they've been through setup before."""
+    if not missing:
+        return ("That's all tandem needs. If you want to talk to it, macOS asks about the "
+                "microphone when you turn voice on.")
+    text = ("You can do this later, but Claude can't work until then: it can't "
+            f"{' or '.join(missing)}.")
+    return f"{text} After an update, macOS wants to be told again." if again else text
 
 
 def watch_line(countdown_s: float) -> str:
@@ -267,6 +307,15 @@ class SetupWindow(QWidget):
         self._model_ready = True
         self._mics_listed = False
         self._mic_picked = False
+        self._mic_shut = False  # a Mac: macOS hasn't let us use it (yet)
+        self._may: dict[Permission, bool] = {}  # a Mac: what it allows
+        self._asking: set[Permission] = set()
+        self._again = self._do.is_done()  # they've been through setup before
+        self._came_for_access = False  # from "Try it", so go back there afterwards
+        self._task_ok = True
+        self._look = QTimer(self)
+        self._look.setInterval(ACCESS_EVERY_MS)
+        self._look.timeout.connect(self._look_at_access)
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 18, 0, 22)
@@ -278,8 +327,8 @@ class SetupWindow(QWidget):
         root.addLayout(road_row)
         root.addSpacing(16)
         self.pages = QStackedWidget()
-        for build in (self._welcome, self._claude, self._approvals, self._voice, self._try,
-                      self._done):
+        for build in (self._welcome, *((self._let_in,) if MAC else ()), self._claude,
+                      self._approvals, self._voice, self._try, self._done):
             self.pages.addWidget(build())
         root.addWidget(self.pages, 1)
 
@@ -303,6 +352,9 @@ class SetupWindow(QWidget):
         app = QGuiApplication.instance()
         if isinstance(app, QGuiApplication):
             app.styleHints().colorSchemeChanged.connect(self._restyle)
+        if MAC:  # a menu bar app has no menu of its own that would do this
+            QShortcut(QKeySequence(QKeySequence.StandardKey.Close), self, self.close)
+            self._look_at_access()
         self._restyle()
         self._show_page(WELCOME)
 
@@ -312,8 +364,8 @@ class SetupWindow(QWidget):
         page, col = _column()
         col.addWidget(Text("Claude drives. You hold the brakes.", 27, bold=True, display=True))
         col.addSpacing(8)
-        col.addWidget(Text("Tell Claude what you want done on this PC, then watch it use the "
-                           "mouse and keyboard. You can stop it at any moment.", 15,
+        col.addWidget(Text(f"Tell Claude what you want done on this {COMPUTER}, then watch it "
+                           "use the mouse and keyboard. You can stop it at any moment.", 15,
                            role="text_2"))
         col.addSpacing(22)
         for kind, title, body in (
@@ -341,6 +393,44 @@ class SetupWindow(QWidget):
         col.addWidget(Text("While it works, pictures of your screen are sent to Claude. tandem "
                            "doesn't save them.", 13, role="text_2"))
         col.addSpacing(14)
+        return page
+
+    def _let_in(self) -> QWidget:
+        page, col = _column()
+        col.addWidget(Text("Let tandem in", 27, bold=True, display=True))
+        col.addSpacing(8)
+        col.addWidget(Text("Your Mac keeps apps away from your screen, mouse and keyboard until "
+                           "you allow them. tandem needs both of these, and you can take them "
+                           "back in System Settings at any time.", 15, role="text_2"))
+        col.addSpacing(22)
+        self.access = {
+            Permission.SCREEN: AccessRow(
+                "See your screen", "Claude finds its way by looking at your screen, only while "
+                "it works on something you asked for.", COL),
+            Permission.ACCESSIBILITY: AccessRow(
+                "Use the mouse and keyboard", "Claude clicks and types for you, and tandem "
+                "notices when you take over.", COL),
+        }
+        for p, row in self.access.items():
+            row.button.clicked.connect(lambda _=False, p=p: self._allow(p))
+            col.addWidget(row)
+            col.addSpacing(12)
+        col.addSpacing(8)
+        self.access_note = Text(px=13, role="text_2")
+        col.addWidget(self.access_note)
+        col.addSpacing(12)
+        self.reopen_box = QWidget()
+        line = QHBoxLayout(self.reopen_box)
+        line.setContentsMargins(0, 0, 0, 0)
+        line.addWidget(Text("Switched it on, but nothing changes here? macOS may want tandem to "
+                            "be opened again before it can see your screen.", 13,
+                            width=COL - 160))
+        line.addStretch(1)
+        self.reopen = Button("Reopen tandem")
+        self.reopen.clicked.connect(self._reopen)
+        line.addWidget(self.reopen)
+        col.addWidget(self.reopen_box)
+        col.addStretch(1)
         return page
 
     def _claude(self) -> QWidget:
@@ -516,8 +606,8 @@ class SetupWindow(QWidget):
         self.type_only = Choice("Just type",
                                 f"Press {self._host.hotkey_label} and write what you want done.",
                                 COL)
-        self.talk = Choice("Type or talk",
-                           "Speech becomes text on this PC. The sound never leaves it.", COL)
+        self.talk = Choice("Type or talk", f"Speech becomes text on this {COMPUTER}. The sound "
+                           "never leaves it.", COL)
         self._ways = QButtonGroup(self)
         for choice in (self.type_only, self.talk):
             self._ways.addButton(choice)
@@ -541,6 +631,20 @@ class SetupWindow(QWidget):
         inner.addWidget(self.line)
         self.mic_note = Text(px=13, role="text_2", width=COL - 46)
         inner.addWidget(self.mic_note)
+        self.mic_settings = Button("Open System Settings", parent=self.mic_box)
+        self.mic_settings.hide()
+        self.mic_reopen = Button("Reopen tandem", parent=self.mic_box)
+        self.mic_reopen.hide()
+        if MAC:
+            self.mic_settings.clicked.connect(
+                lambda: permissions.open_settings(Permission.MICROPHONE))
+            self.mic_reopen.clicked.connect(self._reopen)
+            line = QHBoxLayout()
+            line.setSpacing(4)
+            line.addWidget(self.mic_settings)
+            line.addWidget(self.mic_reopen)
+            line.addStretch(1)
+            inner.addLayout(line)
         inner.addSpacing(14)
         inner.addWidget(Text(wake_line(self._saved.voice.require_wake_word), 13,
                              width=COL - 46))
@@ -568,6 +672,12 @@ class SetupWindow(QWidget):
         col.addSpacing(10)
         self.own_task = Text(px=13, role="text_2")
         col.addWidget(self.own_task)
+        self.to_access = Button("Let tandem in", primary=True, parent=page)
+        self.to_access.hide()
+        if MAC:
+            self.to_access.clicked.connect(self._back_for_access)
+            col.addSpacing(12)
+            col.addWidget(self.to_access, 0, Qt.AlignmentFlag.AlignLeft)
         col.addStretch(1)
         return page
 
@@ -579,13 +689,14 @@ class SetupWindow(QWidget):
         self.done_text = Text(px=15, role="text_2")
         col.addWidget(self.done_text)
         col.addSpacing(18)
-        col.addWidget(Text("tandem waits in the tray, next to the clock. Right-click its icon to "
-                           "change the speed, when Claude asks you, or voice, or to open this "
-                           "setup again.",
+        where = pick("tray, next to the clock. Right-click",
+                     "menu bar at the top of your screen. Click")
+        col.addWidget(Text(f"tandem waits in the {where} its icon to change the speed, when "
+                           "Claude asks you, or voice, or to open this setup again.",
                            15, role="text_2"))
         col.addSpacing(22)
-        self.at_login = Choice("Start tandem when I log in to Windows",
-                               "It waits in the tray. If you turned voice on, it listens from "
+        self.at_login = Choice(f"Start tandem when I log in{pick(' to Windows', '')}",
+                               f"It waits in the {TRAY}. If you turned voice on, it listens from "
                                "then on too.", COL)
         self.at_login.clicked.connect(self._set_at_login)
         col.addWidget(self.at_login)
@@ -602,6 +713,8 @@ class SetupWindow(QWidget):
 
     def begin(self) -> None:
         """Show the window and start finding out what this PC has."""
+        if MAC:
+            self._show_page(self._first_page())
         screen = QGuiApplication.primaryScreen()
         if screen is not None:
             area = screen.availableGeometry()
@@ -609,6 +722,8 @@ class SetupWindow(QWidget):
         self.show()
         self.raise_()
         self.activateWindow()
+        if MAC:
+            self._come_forward()
         self._spawn(self._look_around())
 
     async def _look_around(self) -> None:
@@ -645,6 +760,8 @@ class SetupWindow(QWidget):
             self._spawn(self._save())
         elif self.page == DONE:
             self.close()
+        elif self.page == LET_IN and self._came_for_access:
+            self._show_page(TRY)
         else:
             self._show_page(self.page + 1)
 
@@ -661,17 +778,37 @@ class SetupWindow(QWidget):
         self.next.setText({VOICE: "Save and continue", TRY: "Skip this",
                            DONE: "Close"}.get(index, "Next"))
         self.next.updateGeometry()
-        if index == TRY:
-            talk = (" Or say “Hey Claude” and the request, once the pill says it's listening."
-                    if self.talk.isChecked() else "")
-            self.own_task.setText(f"To ask for something else, press "
-                                  f"{self._host.hotkey_label} and type it.{talk}")
-        if index == DONE:
-            self.done_text.setText(f"Press {self._host.hotkey_label} in any app and tell Claude "
-                                   "what you want done.")
+        self._sync_last_pages()
+        if MAC:
+            self._came_for_access = self._came_for_access and index == LET_IN
+            self._sync_access()
         self._sync_claude()
         self._sync_voice()
-        self.next.setFocus(Qt.FocusReason.OtherFocusReason)
+        self._focus_next()
+
+    def _sync_last_pages(self) -> None:
+        missing = " or ".join(self._cannot())
+        for row in self.rows:
+            row.setEnabled(not missing)
+        self.to_access.setVisible(bool(missing))
+        talk = (" Or say “Hey Claude” and the request, once the pill says it's listening."
+                if self.talk.isChecked() else "")
+        self.own_task.setText(
+            f"Claude can't start on these yet: it can't {missing} until you allow it." if missing
+            else f"To ask for something else, press {self._host.hotkey_label} and type it.{talk}")
+        self.done_title.setText(
+            "One thing is left." if missing else "You're set." if self._task_ok else
+            "tandem is ready, but that one didn't finish.")
+        self.done_text.setText(
+            f"Claude can't {missing} until you allow it. When you're ready, open Setup from "
+            "tandem's menu." if missing else
+            f"Press {self._host.hotkey_label} in any app and tell Claude what you want done.")
+
+    def _focus_next(self) -> None:
+        """What Enter does: the next thing to do."""
+        rows = self.access.values() if MAC and self.page == LET_IN else ()
+        button = next((row.button for row in rows if not row.allowed), self.next)
+        button.setFocus(Qt.FocusReason.OtherFocusReason)
 
     def _sync_next(self) -> None:
         ok = not (self._saving or self._trying)
@@ -682,6 +819,81 @@ class SetupWindow(QWidget):
     def _say_problem(self, text: str) -> None:
         self.problem.setText(text)
         self.problem.setVisible(bool(text))
+
+    # ------------------------------------------------------------------ what a Mac has to allow
+
+    def _first_page(self) -> int:
+        """Where macOS left them: it may have closed tandem after they flipped a switch, and it
+        can want to be told again after an update."""
+        may = self._may.values()
+        there = not all(may) if self._again else any(may)
+        return LET_IN if there else WELCOME
+
+    def _cannot(self) -> list[str]:
+        """What Claude can't do because macOS hasn't been told to allow it."""
+        if not MAC:
+            return []
+        verbs = {Permission.SCREEN: "see your screen",
+                 Permission.ACCESSIBILITY: "use your mouse and keyboard"}
+        return [verbs[p] for p, may in self._may.items() if not may]
+
+    def _look_at_access(self) -> None:
+        before, self._may = self._may, {p: permissions.granted(p) for p in permissions.NEEDED}
+        if self._mic_shut and permissions.granted(Permission.MICROPHONE):
+            self._mic_shut = False
+            self._spawn(self._open_mic())
+        self._sync_access()
+        if any(may and not before.get(p, True) for p, may in self._may.items()):
+            if self.page == LET_IN:
+                self._focus_next()
+            self._come_forward()  # it lies behind System Settings, and has no icon in the Dock
+
+    def _sync_access(self) -> None:
+        missing = self._cannot()
+        for p, row in self.access.items():
+            asked = permissions.asked(p)
+            row.set_state(self._may[p], button="Open Settings" if asked else "Allow",
+                          hint=f"In System Settings, switch on tandem under "
+                               f"“{permissions.pane_name(p)}”." if asked else "")
+        self.access_note.setText(access_line(missing, again=self._again))
+        self.reopen_box.setVisible(any(map(permissions.needs_restart, permissions.NEEDED)))
+        if self.page == LET_IN:
+            self.next.setText("Do this later" if missing else "Next")
+        self.next.set_primary(self.page != LET_IN or not missing)
+        self._sync_last_pages()
+        self._sync_mic_note()
+
+    def _allow(self, p: Permission) -> None:
+        if permissions.asked(p):
+            permissions.open_settings(p)  # macOS may not ask twice
+            self._sync_access()
+        elif p not in self._asking:
+            self._asking.add(p)
+            self._spawn(self._ask_for(p))
+
+    async def _ask_for(self, p: Permission) -> None:
+        await asyncio.to_thread(permissions.ask, p)
+        self._asking.discard(p)
+        self._sync_access()
+
+    def _back_for_access(self) -> None:
+        self._came_for_access = True
+        self._show_page(LET_IN)
+
+    def _reopen(self) -> None:
+        if self._host.relaunch():
+            for button in (self.reopen, self.mic_reopen):
+                button.setEnabled(False)
+        else:
+            self._say_problem("tandem couldn't do that by itself. Quit it from its icon in the "
+                              "menu bar, then open it again.")
+
+    def _come_forward(self) -> None:
+        if self.isMinimized():
+            self.showNormal()
+        self.raise_()
+        self.activateWindow()
+        native.set_foreground(int(self.winId()))
 
     # ------------------------------------------------------------------ Claude
 
@@ -718,8 +930,8 @@ class SetupWindow(QWidget):
             missing = state is PlanState.MISSING
             self.sign_in_help.setText(
                 "Install it, sign in, then come back here." if missing else
-                "Paste this into your own terminal (PowerShell) and sign in there. When you "
-                "come back, tandem checks again.")
+                f"Paste this into your own terminal ({pick('PowerShell', 'Terminal')}) and sign "
+                "in there. When you come back, tandem checks again.")
             self.command.setText(status.login_command)
             self.command.setCursorPosition(0)
             self.command.setVisible(not missing)
@@ -741,14 +953,14 @@ class SetupWindow(QWidget):
         self.save_key_button.setEnabled(bool(self.key.text().strip()) and not self._checking_key)
         self.save_key_button.setText("Checking…" if self._checking_key else "Check and save")
         if not entering:
-            self._note_key(("A key is saved in Windows Credential Manager on this PC."
+            self._note_key((f"A key is saved in {KEY_STORE}{pick(' on this PC', '')}."
                             if self._key_stored else
                             "tandem uses the key in your ANTHROPIC_API_KEY variable.")
                            + (" When you save, tandem logs out of the account you logged in to "
                               "in the browser." if self._logged_in else ""))
         elif not self.key_note.text() or self.key.text():
-            self._note_key("tandem checks it with a free request and keeps it in Windows "
-                           "Credential Manager, never in a file.")
+            self._note_key(f"tandem checks it with a free request and keeps it in {KEY_STORE}, "
+                           "never in a file.")
         self._sync_next()
 
     def _sync_login(self) -> None:
@@ -769,12 +981,13 @@ class SetupWindow(QWidget):
         elif there and self._login_problem:
             self._note_login(self._login_problem, "danger")
         elif there:
-            self._note_login("You're logged in on this PC. A new account needs credit before "
-                             "Claude can start.")
+            self._note_login(f"You're logged in on this {COMPUTER}. A new account needs credit "
+                             "before Claude can start.")
         elif not self._login_problem:
             self._note_login("You log in on Anthropic's own page, so tandem never sees your "
-                             "password. It keeps the login in a file in your user folder, "
-                             "which other programs you run could read.")
+                             f"password. It keeps the login in a file in your "
+                             f"{pick('user', 'home')} folder, which other programs you run could "
+                             "read.")
         else:
             self._note_login(self._login_problem, "danger")
 
@@ -815,7 +1028,10 @@ class SetupWindow(QWidget):
                            and await asyncio.to_thread(self._do.logged_in))
         self._login_problem = problem
         self._sync_claude()
-        QApplication.alert(self)  # they are in the browser: blink in the taskbar
+        if MAC:
+            self._come_forward()
+        else:
+            QApplication.alert(self)  # they are in the browser: blink in the taskbar
         if self._logged_in:
             self.next.setFocus(Qt.FocusReason.OtherFocusReason)
 
@@ -870,7 +1086,9 @@ class SetupWindow(QWidget):
             self._spawn(self._save_key(self.key.text().strip()))
 
     async def _save_key(self, key: str) -> None:
-        problem = "Windows Credential Manager didn't accept the key. Nothing was saved."
+        store = pick(KEY_STORE, "Your Mac's Keychain")
+        problem = f"{store} didn't accept the key. Nothing was saved." + pick(
+            "", " If macOS is asking about tandem's key, answer that first.")
         self._say_problem("")
         try:
             result = await self._do.check_key(key)
@@ -910,6 +1128,7 @@ class SetupWindow(QWidget):
                 self._spawn(self._listen())
         else:
             self.line.stop()
+            self._mic_shut = False
             self._meter.close()
 
     async def _listen(self) -> None:
@@ -933,6 +1152,14 @@ class SetupWindow(QWidget):
         await self._open_mic()
 
     async def _open_mic(self) -> None:
+        if MAC and self.mic.count() and not await asyncio.to_thread(
+                permissions.granted, Permission.MICROPHONE):
+            if self.page != VOICE or not self.talk.isChecked() or self._is_closed:
+                return
+            self._mic_shut = True  # _look_at_access goes on once they've allowed it
+            self._sync_mic_note()
+            await asyncio.to_thread(permissions.ask, Permission.MICROPHONE)
+            return
         name = str(self.mic.currentData() or "")
         ok = self.mic.count() > 0 and await asyncio.wrap_future(self._meter.open(name))
         if name != str(self.mic.currentData() or ""):
@@ -952,13 +1179,24 @@ class SetupWindow(QWidget):
 
     def _sync_mic_note(self) -> None:
         role = "text_2"
-        if self._mic_ok is None:
+        refused = self._mic_shut and permissions.refused(Permission.MICROPHONE)
+        again = refused and permissions.needs_restart(Permission.MICROPHONE)
+        self.mic_settings.setVisible(refused)
+        self.mic_reopen.setVisible(again)
+        if refused:
+            text, role = ("macOS doesn't let tandem use the microphone. Switch it on in System "
+                          "Settings, " + ("or reopen tandem if it's on already." if again else
+                                          "under Privacy & Security, Microphone.")), "danger"
+        elif self._mic_shut:
+            text = "macOS asks whether tandem may use the microphone. Choose Allow."
+        elif self._mic_ok is None:
             text = "Opening the microphone…"
         elif not self.mic.count():
-            text, role = "Windows doesn't list any microphone.", "danger"
+            text, role = f"{SYSTEM} doesn't list any microphone.", "danger"
         elif not self._mic_ok:
-            text, role = ("This one couldn't be opened. Pick another, or check that Windows lets "
-                          "desktop apps use the microphone."), "danger"
+            text, role = "This one couldn't be opened. Pick another, or " + pick(
+                "check that Windows lets desktop apps use the microphone.",
+                "unplug it and plug it back in."), "danger"
         elif self.line.heard:
             text, role = "That's you. This microphone works.", "text"
         else:
@@ -1029,6 +1267,8 @@ class SetupWindow(QWidget):
     async def _try_task(self, task: str) -> None:
         self.road.set_baton(1.0, 0.0)
         self.hide()  # out of Claude's way
+        if MAC:
+            front.give_way()
         ok = False
         try:
             ok = await self._host.run_setup_task(task)
@@ -1037,18 +1277,20 @@ class SetupWindow(QWidget):
             log.exception("the first task failed")
         finally:
             self._trying = False
+        self._task_ok = ok
         self._show_page(DONE)
-        self.done_title.setText("You're set." if ok else "tandem is ready, but that one "
-                                                         "didn't finish.")
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.show()
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, False)
+        if MAC:  # there it would open behind the app Claude has just used
+            native.raise_topmost(int(self.winId()))
 
     def _set_at_login(self, on: bool) -> None:
         self._say_problem("")
         if not self._do.start_at_login(on):
             self.at_login.setChecked(not on)
-            self._say_problem("Windows didn't let tandem change that.")
+            self._say_problem(f"{SYSTEM} didn't let tandem change that." + pick(
+                "", " You can in System Settings, under General, Login Items."))
 
     # ------------------------------------------------------------------ plumbing
 
@@ -1084,6 +1326,7 @@ class SetupWindow(QWidget):
             f"{pal.text.name()}; }}"
             f"QLineEdit:focus {{ border-color: {pal.text_2.name()}; }}")
         for box in (self.key, self.command):
+            box.setAttribute(Qt.WidgetAttribute.WA_MacShowFocusRect, False)  # ours is enough
             box.setStyleSheet(field_css)
             box.setFont(theme.font(14))
         self._tint()
@@ -1103,6 +1346,13 @@ class SetupWindow(QWidget):
     def showEvent(self, event: QShowEvent) -> None:
         super().showEvent(event)
         self._tint()
+        if MAC:
+            self._look_at_access()
+            self._look.start()
+
+    def hideEvent(self, event: QHideEvent) -> None:
+        super().hideEvent(event)
+        self._look.stop()
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
@@ -1124,6 +1374,7 @@ class SetupWindow(QWidget):
     def closeEvent(self, event: QCloseEvent) -> None:
         if not self._is_closed:
             self._is_closed = True
+            self._look.stop()
             self.line.stop()
             self._meter.shutdown()
             if self._cancel_login():
@@ -1134,4 +1385,6 @@ class SetupWindow(QWidget):
                 task.cancel()
             self.key.clear()
             self.closed.emit()
+            if MAC:
+                QTimer.singleShot(0, front.give_way)  # once the window has gone
         super().closeEvent(event)

@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from tandem.contracts import Review, SessionState, Verdict
+from tandem.names import MAC
 
 Owner = Literal["claude", "you", "nobody"]
 Tone = Literal["claude", "you", "neutral", "danger"]
@@ -205,6 +206,19 @@ def countdown_caption(card: ReviewCard, remaining_s: float | None, *, held: bool
     if secs <= 0:
         return "Continuing"
     return f"Continuing in {secs}s" + (". Touch the mouse to pause." if card.watched else "")
+
+
+# What a Mac's keyboard calls the keys a hotkey is written with.
+MAC_KEYS = {"ctrl": "Control", "control": "Control", "alt": "Option", "option": "Option",
+            "cmd": "Command", "command": "Command", "win": "Command", "super": "Command",
+            "meta": "Command"}
+
+
+def hotkey_label(spec: str, *, mac: bool = MAC) -> str:
+    """"ctrl+shift+space" as people read it."""
+    names = MAC_KEYS if mac else {}
+    parts = (part.strip() for part in spec.split("+"))
+    return "+".join(names.get(part.lower(), part.capitalize()) for part in parts)
 
 
 def blocked_notice(reason: str) -> tuple[str, str]:

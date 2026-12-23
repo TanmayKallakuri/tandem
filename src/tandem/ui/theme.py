@@ -1,12 +1,12 @@
 """Colour, type and motion for every tandem surface.
 
-The look: warm paper (or warm charcoal when Windows apps are dark), one warm ink colour
+The look: warm paper (or warm charcoal when apps are dark), one warm ink colour
 that always means "Claude", and the user's own colour (charcoal on paper, paper on
 charcoal) that always means "you". Nothing glows.
 
 Environment overrides, for screenshots and demos:
     TANDEM_UI_THEME=light|dark      force a palette
-    TANDEM_UI_REDUCE_MOTION=1       behave as if Windows animations were off
+    TANDEM_UI_REDUCE_MOTION=1       behave as if animations were off
 """
 
 from __future__ import annotations
@@ -19,6 +19,7 @@ from functools import lru_cache
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QGuiApplication
 
 from tandem.host import native
+from tandem.names import MAC
 
 
 def _c(hex_rgb: str, alpha: float = 1.0) -> QColor:
@@ -106,11 +107,15 @@ def _families() -> frozenset[str]:
 
 
 def font(px: int, *, weight: QFont.Weight = QFont.Weight.Normal, display: bool = False) -> QFont:
-    """Segoe UI Variable at a logical pixel size (Text cut below 20 px, Display above)."""
-    fams = _families()
-    preferred = "Segoe UI Variable Display" if display else "Segoe UI Variable Text"
-    family = preferred if preferred in fams else ("Segoe UI" if "Segoe UI" in fams else "")
-    f = QFont(family) if family else QFont()
+    """Segoe UI Variable at a logical pixel size (Text cut below 20 px, Display above). On a
+    Mac its system font, which picks the cut by itself."""
+    if MAC:
+        f = QFontDatabase.systemFont(QFontDatabase.SystemFont.GeneralFont)
+    else:
+        fams = _families()
+        preferred = "Segoe UI Variable Display" if display else "Segoe UI Variable Text"
+        family = preferred if preferred in fams else ("Segoe UI" if "Segoe UI" in fams else "")
+        f = QFont(family) if family else QFont()
     f.setPixelSize(px)
     f.setWeight(weight)
     f.setHintingPreference(QFont.HintingPreference.PreferNoHinting)
@@ -124,7 +129,7 @@ _motion_cache: tuple[float, bool] = (0.0, True)
 
 
 def motion_enabled() -> bool:
-    """False when the user asked Windows for less motion. Re-read at most every 2 s."""
+    """False when the user asked the system for less motion. Re-read at most every 2 s."""
     global _motion_cache
     if os.environ.get("TANDEM_UI_REDUCE_MOTION", "").strip() in {"1", "true", "yes"}:
         return False

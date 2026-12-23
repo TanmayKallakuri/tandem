@@ -15,6 +15,8 @@ import pytest
 from tandem import onboarding as ob
 from tandem.config import ConfigError, config_dir, load
 
+from .marks import windows_only, with_claude_code
+
 
 @pytest.fixture(autouse=True)
 def appdata(tmp_path, monkeypatch):
@@ -33,7 +35,8 @@ def test_setup_is_done_once_marked():
 
 
 def test_an_unwritable_folder_does_not_stop_anyone(appdata):
-    (appdata / "tandem").write_text("a file where the folder should be")
+    config_dir().parent.mkdir(parents=True, exist_ok=True)
+    config_dir().write_text("a file where the folder should be")
     ob.mark_done()
     assert not ob.is_done()
 
@@ -65,6 +68,7 @@ def claude(monkeypatch):
     ({"loggedIn": False, "authMethod": "none"}, ob.PlanState.SIGNED_OUT, ""),
     ({"loggedIn": "yes"}, ob.PlanState.SIGNED_OUT, ""),
 ])
+@with_claude_code
 def test_plan_status_reads_the_answer(claude, answer, state, plan):
     got = ob.plan_status(_cli(json.dumps(answer)))
     assert (got.state, got.plan) == (state, plan)
@@ -73,10 +77,12 @@ def test_plan_status_reads_the_answer(claude, answer, state, plan):
 
 @pytest.mark.parametrize("out", ["", "not json", "[]", OSError("denied"),
                                  subprocess.TimeoutExpired("claude", 20)])
+@with_claude_code
 def test_plan_status_never_raises(claude, out):
     assert ob.plan_status(_cli(out)).state is ob.PlanState.UNKNOWN
 
 
+@with_claude_code
 def test_plan_status_asks_about_the_person_not_the_environment(claude, monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "x")
     monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "y")
@@ -87,6 +93,7 @@ def test_plan_status_asks_about_the_person_not_the_environment(claude, monkeypat
     assert "ANTHROPIC_API_KEY" not in kw["env"] and "ANTHROPIC_AUTH_TOKEN" not in kw["env"]
 
 
+@with_claude_code
 def test_plan_status_keeps_account_details_out_of_the_log(claude, caplog):
     answer = {"loggedIn": True, "authMethod": "claude.ai", "email": "someone@example.com",
               "orgName": "Example Org"}
@@ -96,11 +103,13 @@ def test_plan_status_keeps_account_details_out_of_the_log(claude, caplog):
     assert "example" not in caplog.text.lower() and "example" not in repr(got).lower()
 
 
+@with_claude_code
 def test_no_claude_code_at_all(monkeypatch):
     monkeypatch.setattr(ob, "find_claude", lambda: None)
     assert ob.plan_status(_cli("{}")).state is ob.PlanState.MISSING
 
 
+@windows_only
 def test_login_command_names_the_copy_that_will_be_used(monkeypatch):
     monkeypatch.setattr(ob, "_on_path", lambda: None)
     assert ob.login_command(r"C:\sdk dir\claude.exe") == r'& "C:\sdk dir\claude.exe" auth login'
@@ -108,6 +117,7 @@ def test_login_command_names_the_copy_that_will_be_used(monkeypatch):
     assert ob.login_command(r"C:\sdk dir\claude.exe") == "claude auth login"
 
 
+@windows_only
 def test_path_lookup_ignores_relative_entries(tmp_path, monkeypatch):
     (tmp_path / "bin").mkdir()
     (tmp_path / "bin" / "claude.exe").write_bytes(b"")
@@ -184,6 +194,7 @@ DEVICES = [_dev("Microsoft Sound Mapper - Input", 0), _dev("Microphone (2- Desk 
            _dev("Microphone (2- Desk Webcam Premium)", 2)]
 
 
+@windows_only
 def test_each_microphone_is_listed_once_by_its_full_name():
     mics = ob.list_mics(DEVICES, APIS)
     assert mics == [
@@ -204,6 +215,7 @@ def test_every_listed_name_is_one_the_app_can_find(monkeypatch):
         assert i is not None and DEVICES[i]["name"] == mic.name
 
 
+@windows_only
 def test_microphones_without_directsound_or_at_all():
     assert [m.name for m in ob.list_mics(DEVICES[:3], APIS[:1])] == [
         "", "Microphone (2- Desk Webcam Prem"]
@@ -216,6 +228,7 @@ def test_microphones_without_directsound_or_at_all():
     (True, True, ob.Hearing.GPU, "cuda"),
     (True, False, ob.Hearing.GPU_NEEDS_LIBRARIES, "cpu"),
 ])
+@windows_only
 def test_hearing_says_what_speech_recognition_then_uses(monkeypatch, card, libraries, want,
                                                         device):
     from tandem.voice import stt

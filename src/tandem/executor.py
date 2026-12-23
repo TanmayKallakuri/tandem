@@ -50,8 +50,10 @@ from .contracts import (
     Verdict,
 )
 from .control import Control
+from .dryrun import DryRunDriver
 from .guardian import Guardian, needs_focus
 from .host import integrity
+from .names import MAC, SYSTEM, pick
 
 log = logging.getLogger(__name__)
 
@@ -66,7 +68,8 @@ _CLICK_BUTTON = {
 # Returned by _run_step when the user took control part-way through a step.
 _HALTED = BatchOutcome("interrupted", "")
 
-SECURE_PROMPT_WAITING = "A Windows security prompt is open. Answer it and I'll carry on."
+_SECURITY_PROMPT = pick("A Windows security prompt", "A Mac security prompt")
+SECURE_PROMPT_WAITING = f"{_SECURITY_PROMPT} is open. Answer it and I'll carry on."
 
 # A physical input this close after a frame was captured is treated as "before" it:
 # the hooks and the capture use the same monotonic clock but are not perfectly ordered.
@@ -80,6 +83,21 @@ MIN_GLIDE_S = 0.017
 
 NOTE_SHOWN_S = 4.0  # a note Claude wants to keep is always shown, however short reviews are
 HOVER_S = 0.15  # for a page to react to the pointer being back
+SPOTLIGHT_S = 2.0  # at most this long for Spotlight to come up
+SPOTLIGHT_READY_S = 0.3  # once it is up, for it to take the keyboard
+# What people have on cmd+space. Some of these names end in a version: "alfred 5".
+LAUNCHERS = ("spotlight", "alfred", "raycast", "launchbar", "quicksilver")
+
+
+async def ask_front[T](look: Callable[[], T]) -> T:
+    """What the inspector says about the window in front. Windows knows in microseconds; a Mac
+    asks the app itself, which may be slow to answer and must not hold up our own windows."""
+    return await asyncio.to_thread(look) if MAC else look()
+
+
+def _calls_spotlight(combo: str) -> bool:
+    keys = [k.strip().lower() for k in combo.split("+")]
+    return MAC and len(keys) == 2 and keys[0] in act.COMMAND_NAMES and keys[1] == "space"
 
 
 def _identity(t: TargetInfo | None) -> tuple[str, ...]:
@@ -340,6 +358,16 @@ class Executor:
         """Wait for a secure desktop (UAC, sign-in) to close. Returns _HALTED if the user
         took over or pressed Stop meanwhile."""
         self.surface.set_state(SessionState.WAITING, SECURE_PROMPT_WAITING)
+        if not MAC:
+            return await self._until_answered()
+        self.watch.disarm()  # a Mac shows us their hands here too: answering isn't taking over
+        try:
+            return await self._until_answered()
+        finally:
+            if not self.control.halt.is_set():
+                self.watch.arm()
+
+    async def _until_answered(self) -> BatchOutcome:
         polls = max(1, math.ceil(self.secure_timeout_s / max(self.secure_poll_s, 1e-6)))
         for _ in range(polls):
             if self.control.halt.is_set():
@@ -347,7 +375,8 @@ class Executor:
             if not self.secure_desktop():
                 return BatchOutcome(
                     "handoff",
-                    "A Windows security prompt (UAC / sign-in) was open; it has closed now. "
+                    f"{_SECURITY_PROMPT} ({pick('UAC / sign-in', 'password / Touch ID / lock')}) "
+                    "was open; it has closed now. "
                     "Look at the screen again before continuing.",
                 )
             await asyncio.sleep(self.secure_poll_s)
@@ -355,16 +384,17 @@ class Executor:
             return _HALTED
         return BatchOutcome(
             "blocked",
-            "A Windows security prompt stayed open for 2 minutes; ask the user to deal with it.",
+            f"{_SECURITY_PROMPT} stayed open for 2 minutes; ask the user to deal with it.",
         )
 
     async def _rejected(
         self, done: list[StepResult], i: int, step: Action, desc: str,
         target: TargetInfo | None, foreground: TargetInfo, exc: InputRejected,
     ) -> BatchOutcome | None:
-        """SendInput was refused: a secure desktop took over, or UIPI blocked us."""
+        """The input was refused: a secure desktop took over, or on Windows UIPI blocked us."""
         if self.secure_desktop():
-            done.append(StepResult(i, step, False, "Windows rejected the input (security prompt)"))
+            done.append(StepResult(i, step, False,
+                                   f"{SYSTEM} rejected the input (security prompt)"))
             out = await self._wait_secure_desktop()
             if out is not _HALTED:
                 out.steps = done
@@ -446,9 +476,9 @@ class Executor:
         """The window in front, and what the step would act on in it (not in one that was
         just replaced)."""
         for _ in range(2):
-            in_front = self.inspector.foreground_hwnd()  # quick, so no need for a thread
+            in_front = await ask_front(self.inspector.foreground_hwnd)
             target, foreground = await self._context(step, screen_pt)
-            if self.inspector.foreground_hwnd() == in_front:
+            if await ask_front(self.inspector.foreground_hwnd) == in_front:
                 break
         return in_front, target, foreground
 
@@ -465,9 +495,9 @@ class Executor:
     ) -> tuple[TargetInfo | None, TargetInfo]:
         if step.name == "wait":
             return None, TargetInfo()
-        # The foreground is plain Win32 (microseconds); the UIA lookups cost ~25 ms each,
-        # so only make them for steps the Guardian actually judges by their target.
-        foreground = self.inspector.foreground()
+        # On Windows the foreground is plain Win32 (microseconds); the UIA lookups cost ~25 ms
+        # each, so only make them for steps the Guardian actually judges by their target.
+        foreground = await ask_front(self.inspector.foreground)
         if act.uses_keyboard_focus(step):
             # Text into a field (password rules), a reviewed Enter/space (approve words
             # match the focused button), or anything while tandem itself has focus (the
@@ -599,6 +629,9 @@ class Executor:
             return how if isinstance(how, str) and how else f"typed {len(step.text)} characters"
         if name == "key":
             assert step.text is not None
+            if (_calls_spotlight(step.text) and step.repeat == 1
+                    and not isinstance(d, DryRunDriver)):
+                return self._open_spotlight(step.text)
             d.key(step.text, repeat=step.repeat)
             return f"pressed {step.text}" + (f" x{step.repeat}" if step.repeat > 1 else "")
         if name == "hold_key":
@@ -609,6 +642,41 @@ class Executor:
             assert step.duration is not None
             return self._wait(min(step.duration, max(self.settings.max_wait_s, 0.0)), wait_over)
         raise ValueError(f"unsupported action {name}")
+
+    def _open_spotlight(self, combo: str) -> str:
+        """Press cmd+space and see to it that Spotlight is up, or what they have in its place:
+        the app's name comes next, and mustn't be typed into the app behind."""
+        def is_launcher(t: TargetInfo) -> bool:
+            return t.process_name.startswith(LAUNCHERS)
+
+        before = self.inspector.foreground()
+        self.driver.key(combo, repeat=1)
+        if is_launcher(before):
+            after = self._front_once(lambda t: t.process_id not in (0, before.process_id))
+            if after is None:
+                return f"pressed {combo}; {before.process_name} is still open"
+            if not is_launcher(after):  # it was open, so that closed it
+                before = after
+                self.driver.key(combo, repeat=1)
+        front = self._front_once(lambda t: is_launcher(t) or (
+            before.process_id != 0
+            and t.process_id not in (0, before.process_id, os.getpid())))
+        if front is None:
+            raise RuntimeError(
+                "Spotlight didn't come up. If something else opened, type into that; otherwise "
+                "open the app from the Dock or the Applications folder in Finder")
+        self.control.halt.wait(SPOTLIGHT_READY_S)
+        return f"pressed {combo}; {front.process_name or 'another app'} came up"
+
+    def _front_once(self, fits: Callable[[TargetInfo], bool]) -> TargetInfo | None:
+        """What is in front as soon as it ``fits``, or None if that takes too long."""
+        deadline = time.monotonic() + SPOTLIGHT_S
+        while not fits(front := self.inspector.foreground()):
+            if self.control.halt.wait(self.wait_poll_s):
+                raise InputCancelled
+            if time.monotonic() >= deadline:
+                return None
+        return front
 
     def _wait(self, duration: float, over: Callable[[], bool] = lambda: False) -> str:
         """Sleep up to ``duration``; with a probe, end early once the screen changed and then

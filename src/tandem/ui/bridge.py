@@ -127,7 +127,7 @@ class QtSurface(QObject):
 
         self.pill.geometry_changed.connect(self._refresh_protected)
         if composer is not None:
-            composer.geometry_changed.connect(self._refresh_protected)
+            composer.geometry_changed.connect(self._on_composer)
 
         app = QGuiApplication.instance()
         if isinstance(app, QGuiApplication):
@@ -348,6 +348,11 @@ class QtSurface(QObject):
 
     def _on_notice(self, title: str, text: str, tone: str) -> None:
         self.pill.show_notice(title, text, tone=tone)
+
+    def _on_composer(self) -> None:
+        assert self.composer is not None
+        self.pill.go_under_composer(self.composer.isVisible())
+        self._refresh_protected()
 
     def _refresh_protected(self) -> None:
         rects: list[Rect] = []

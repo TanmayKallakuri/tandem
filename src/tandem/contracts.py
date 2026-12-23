@@ -59,9 +59,12 @@ class Frame:
     captured_at: float  # time.monotonic()
     # tiny grayscale thumbnail (see capture.signature_of) for change detection
     signature: bytes = field(repr=False)
-    # Full-resolution capture as raw RGB (monitor.width x monitor.height x 3), kept so zoom
+    # Full-resolution capture as raw RGB (full_size x 3 bytes), kept so zoom
     # can crop it. Raw on purpose: encoding a 4K PNG every frame costs hundreds of ms.
     full_rgb: bytes | None = field(default=None, repr=False)
+    # Width and height of full_rgb where it isn't the monitor's: a Retina Mac has more pixels
+    # than the points the monitor is measured in. None: the monitor's size.
+    full_size: tuple[int, int] | None = None
 
     @property
     def scale_x(self) -> float:

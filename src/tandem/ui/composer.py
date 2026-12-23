@@ -7,7 +7,7 @@ the app you were using.
 
 Enter starts, Shift+Enter adds a line, Esc closes, Up on the first line opens your recent
 tasks (Up/Down to choose, Enter to put one in the box). Ctrl+1/2/3 picks a speed, Ctrl+0
-leaves it to tandem.
+leaves it to tandem (Cmd on a Mac, which is what Qt calls Control there).
 Clicking anywhere else closes it and keeps the draft for next time.
 """
 
@@ -41,8 +41,17 @@ from PySide6.QtWidgets import QFrame, QPlainTextEdit, QWidget
 from tandem.config import SPEED_NAMES
 from tandem.contracts import Rect
 from tandem.host import native
+from tandem.names import MAC, pick
 from tandem.ui import theme
-from tandem.ui.dpi import ScreenMap, map_for_point, map_for_rect, qscreen_for, qt_screen_maps
+from tandem.ui.dpi import (
+    ScreenMap,
+    map_for_point,
+    map_for_rect,
+    qscreen_for,
+    qt_screen_maps,
+    scale_of,
+)
+from tandem.ui.hover import PointerWatch
 from tandem.ui.paint import soft_shadow, tandem_mark
 
 log = logging.getLogger(__name__)
@@ -50,6 +59,7 @@ log = logging.getLogger(__name__)
 SPEEDS: tuple[tuple[str, str], ...] = tuple(SPEED_NAMES.items())
 PLACEHOLDER = "What should Claude do?"
 HINT_GAP = "   \u00b7   "
+ENTER = pick("Enter", "Return")  # as it says on the key
 HISTORY_KEEP = 20
 HISTORY_SHOW = 5
 
@@ -131,6 +141,7 @@ class Composer(QWidget):
                          | Qt.WindowType.NoDropShadowWindowHint)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground)
+        self.setAttribute(Qt.WidgetAttribute.WA_MacAlwaysShowToolWindow)
         self.setMouseTracking(True)
         self.setWindowTitle("tandem")
         self.setAccessibleName("Tell Claude what to do")
@@ -157,6 +168,9 @@ class Composer(QWidget):
         self.editor.document().contentsChanged.connect(self._relayout)
         self._style_editor()
 
+        self._watch = PointerWatch(self, self._card_rect, at=self._pointer_at,
+                                   left=self._pointer_left,
+                                   keyboard_lost=lambda: self.dismiss(restore=False))
         self._frame = QTimer(self)
         self._frame.setInterval(16)
         self._frame.timeout.connect(self._on_frame)
@@ -234,7 +248,7 @@ class Composer(QWidget):
         if not self.isVisible() or self._closing:
             return None
         card = self._card_rect()
-        dpr = self.devicePixelRatioF() or 1.0
+        dpr = scale_of(self)
         win = native.window_rect(int(self.winId()))
         if win is None:
             if self._map is None:
@@ -318,6 +332,7 @@ class Composer(QWidget):
     def showEvent(self, event: QShowEvent) -> None:
         super().showEvent(event)
         self._apply_native()
+        self._watch.start()
         self.geometry_changed.emit()
 
     def hideEvent(self, event: QHideEvent) -> None:
@@ -334,10 +349,8 @@ class Composer(QWidget):
             self.dismissed.emit()
 
     def _verify_activation(self) -> None:
-        """Keystrokes must never go to the app behind a visible composer: if Windows will
+        """Keystrokes must never go to the app behind a visible composer: if the system will
         not give us the foreground, retry once, then give up and close."""
-        if not native.IS_WINDOWS:
-            return
         self._open_seq += 1
         seq = self._open_seq
 
@@ -370,8 +383,8 @@ class Composer(QWidget):
                 and not native.set_foreground(self._prev_fg)):
             log.info("could not hand focus back to %#x", self._prev_fg)
         self._close_t0 = time.monotonic()
-        if not theme.motion_enabled():
-            self._finish_close()
+        if MAC or not theme.motion_enabled():
+            self._finish_close()  # a Mac gives the keyboard back when the window is gone
         else:
             self._kick()
 
@@ -478,7 +491,9 @@ class Composer(QWidget):
     # mouse ------------------------------------------------------------------
 
     def mouseMoveEvent(self, e: QMouseEvent) -> None:
-        pos = e.position()
+        self._pointer_at(e.position())
+
+    def _pointer_at(self, pos: QPointF) -> None:
         hover = next((k for k, _l, r in self._speed_rects() if r.contains(pos)), None)
         row = next((i for i, r in enumerate(self._history_rows()) if r.contains(pos)), None)
         if hover != self._hover_speed or row != self._hover_row:
@@ -500,6 +515,9 @@ class Composer(QWidget):
         self.editor.setFocus()
 
     def leaveEvent(self, e: QEvent) -> None:
+        self._pointer_left()
+
+    def _pointer_left(self) -> None:
         self._hover_speed = self._hover_row = None
         self.update()
 
@@ -591,11 +609,11 @@ class Composer(QWidget):
         fm = QFontMetricsF(hint_font)
         rects = self._speed_rects()
         base_y = rects[0][2].center().y() + fm.ascent() / 2 - 1.5
-        bits = ["Enter to start", "Shift+Enter for a new line"]
+        bits = [f"{ENTER} to start", f"Shift+{ENTER} for a new line"]
         if self._history and not self._history_open:
             bits.append("\u2191 recent")
         if self._history_open:
-            bits = ["Enter to use", "Esc to go back"]
+            bits = [f"{ENTER} to use", "Esc to go back"]
         room = rects[0][2].left() - (card.left() + TEXT_X) - 12
         while len(bits) > 1 and fm.horizontalAdvance(HINT_GAP.join(bits)) > room:
             # the middle one goes first: how to start and "recent" are what people look for

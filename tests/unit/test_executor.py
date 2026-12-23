@@ -9,6 +9,7 @@ import pytest
 from tandem.config import GuardianConfig
 from tandem.contracts import (
     Action,
+    InputRejected,
     MonitorInfo,
     Review,
     ReviewDecision,
@@ -19,7 +20,6 @@ from tandem.contracts import (
 from tandem.control import Control
 from tandem.executor import FENCE_SLACK_S, Executor, ExecutorSettings
 from tandem.guardian import Guardian
-from tandem.inputs import InputRejected
 
 from .fakes import (
     FakeDriver,
@@ -31,6 +31,7 @@ from .fakes import (
     StubGuardian,
     make_frame,
 )
+from .marks import windows_only
 
 ALLOW = Review(Verdict.ALLOW)
 
@@ -492,6 +493,7 @@ async def test_review_requested_by_claude_goes_through_real_guardian():
     assert r.driver.calls == []
 
 
+@windows_only
 async def test_real_guardian_blocks_password_manager():
     r = Rig(real_guardian=True)
     r.inspector.foreground_info = TargetInfo(process_name="1password.exe")
@@ -696,6 +698,7 @@ async def test_input_rejected_on_secure_desktop_waits_then_hands_off(rig):
     assert [r.ok for r in out.steps] == [False]
 
 
+@windows_only
 async def test_input_rejected_pointer_on_elevated_target_shows_handoff_card(rig):
     rig.driver.raise_on["click"] = InputRejected("uipi")
     rig.inspector.default_target = TargetInfo(name="Ok", process_name="regedit.exe", elevated=True)
@@ -707,6 +710,7 @@ async def test_input_rejected_pointer_on_elevated_target_shows_handoff_card(rig)
     assert [r.ok for r in out.steps] == [False]
 
 
+@windows_only
 async def test_input_rejected_keyboard_uses_foreground_elevation(rig):
     rig.driver.raise_on["type_text"] = InputRejected("uipi")
     rig.inspector.foreground_info = TargetInfo(process_name="taskmgr.exe", elevated=True)
@@ -1076,6 +1080,7 @@ async def test_confirm_says_what_to_tell_claude():
     assert "declined" in (await rig.ex.confirm(Review(Verdict.APPROVE, "Remember it"), "Save"))
 
 
+@windows_only
 async def test_pasting_into_an_editors_terminal_is_judged_by_the_focused_box():
     rig = Rig(real_guardian=True)
     rig.inspector.foreground_info = TargetInfo(name="x", process_name="code.exe", process_id=7)

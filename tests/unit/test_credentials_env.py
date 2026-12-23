@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from tandem.win import credentials
+from tandem.host import credentials
 
 
 @pytest.fixture

@@ -13,8 +13,8 @@ from tandem import __main__ as cli
 from tandem import login as lg
 from tandem import onboarding
 from tandem.config import Config
+from tandem.host import credentials
 from tandem.onboarding import KeyCheck
-from tandem.win import credentials
 
 KEY = "sk-ant-made-up"
 

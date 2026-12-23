@@ -16,6 +16,7 @@ from PySide6.QtWidgets import QButtonGroup, QHBoxLayout, QVBoxLayout, QWidget
 
 from tandem.config import SPEED_NAMES
 from tandem.host import native
+from tandem.names import MAC, pick
 from tandem.ui import theme
 from tandem.ui.setup_parts import Button, Choice
 from tandem.ui.setup_window import Text
@@ -40,6 +41,7 @@ class SpeedCard(QWidget):
                          | Qt.WindowType.WindowCloseButtonHint)
         self.setWindowTitle("tandem")
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self.setAttribute(Qt.WidgetAttribute.WA_MacAlwaysShowToolWindow)
         self.setFixedWidth(WIDTH)
         col = QVBoxLayout(self)
         col.setContentsMargins(PAD, 14, PAD, 18)
@@ -62,8 +64,10 @@ class SpeedCard(QWidget):
         col.addSpacing(6)
         foot = QHBoxLayout()
         foot.setSpacing(12)
-        foot.addWidget(Text("Change it any time: right-click tandem’s icon by the clock, then "
-                            "Speed.", 12, role="text_2", width=INNER - 96))
+        icon = pick("right-click tandem’s icon by the clock",
+                    "click tandem’s icon in the menu bar")
+        foot.addWidget(Text(f"Change it any time: {icon}, then Speed.", 12, role="text_2",
+                            width=INNER - 96))
         foot.addStretch(1)
         self.done = Button("Done", primary=True)
         self.done.clicked.connect(self.close)
@@ -78,13 +82,13 @@ class SpeedCard(QWidget):
         self.choices[speed].setChecked(True)
 
     def present(self) -> None:
-        """Bottom right, just above the taskbar."""
+        """Bottom right, just above the taskbar. On a Mac top right, under the menu bar."""
         self.adjustSize()
         screen = QGuiApplication.primaryScreen()
         if screen is not None:
             area, frame = screen.availableGeometry(), 32  # its title bar
-            self.move(area.right() - self.width() - GAP,
-                      max(area.top(), area.bottom() - self.height() - frame - GAP))
+            low = max(area.top(), area.bottom() - self.height() - frame - GAP)
+            self.move(area.right() - self.width() - GAP, area.top() + GAP if MAC else low)
         self.show()
         native.raise_topmost(int(self.winId()))
 
@@ -112,6 +116,7 @@ class SpeedCard(QWidget):
     def showEvent(self, event: QShowEvent) -> None:
         super().showEvent(event)
         self._tint()
+        native.add_ex_style(int(self.winId()), native.WS_EX_TOOLWINDOW)
         if not native.capturable_requested():
             native.exclude_from_capture(int(self.winId()))  # Claude never sees it
 

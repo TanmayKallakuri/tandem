@@ -7,7 +7,11 @@ import pytest
 from tandem import fastlane as fl
 from tandem.contracts import BatchOutcome
 from tandem.fastlane import FastLane, parse
-from tandem.win.windows import WindowInfo
+from tandem.host import windows
+
+from .marks import windows_only
+
+WindowInfo = windows.WindowInfo
 
 
 def W(hwnd: int, title: str, process: str, *, aumid: str | None = None,
@@ -69,6 +73,7 @@ def _keys(text: str) -> tuple[tuple[str, object], ...] | None:
     ("go back", "alt+left"), ("go forward", "alt+right"),
     ("can you go back for me", "alt+left"),
 ])
+@windows_only
 def test_parse_keys(text, combo):
     assert _keys(text) == (("action", "key"), ("text", combo))
 
@@ -162,6 +167,7 @@ ALL = [CHROME, CHROME2, OUTLOOK, CODE, NOTEPAD, NOTEPAD2, TERM, CALC, ADMIN]
     ("gmail", CHROME),           # title word
     ("outlok", OUTLOOK),         # typo
 ])
+@windows_only
 def test_resolve_window_hits(query, expected):
     assert fl.resolve_window(query, ALL) is expected
 
@@ -176,6 +182,7 @@ def test_resolve_window_ambiguous_between_apps():
     assert fl.resolve_window("notes", wins) is None
 
 
+@windows_only
 def test_resolve_window_alias_beats_title_mention():
     wins = [W(1, "Word Count - Notepad", "notepad"), W(2, "Document1 - Word", "winword")]
     assert fl.resolve_window("word", wins) is wins[1]
@@ -275,6 +282,7 @@ async def test_switch_never_targets_elevated():
     assert rig.activated == []
 
 
+@windows_only
 async def test_open_existing_window_switches():
     rig = Rig(ALL)
     r = await rig.lane.try_handle("open chrome")
@@ -282,6 +290,7 @@ async def test_open_existing_window_switches():
     assert rig.activated == [CHROME.hwnd] and rig.batches == []
 
 
+@windows_only
 async def test_open_launches_via_start_menu():
     rig = Rig(ALL)
     r = await rig.lane.try_handle("please launch spotify")
@@ -309,6 +318,7 @@ async def test_open_ambiguous_running_apps_does_not_launch():
     assert rig.batches == []
 
 
+@windows_only
 async def test_start_menu_cache_reused():
     calls = []
     rig = Rig([])
@@ -318,6 +328,7 @@ async def test_start_menu_cache_reused():
     assert len(calls) == 1
 
 
+@windows_only
 async def test_keys_go_through_run_actions():
     rig = Rig(ALL)
     r = await rig.lane.try_handle("undo")
@@ -442,6 +453,7 @@ async def test_open_then_switches_and_returns_remainder():
     assert rig.activated == [OUTLOOK.hwnd] and rig.batches == []
 
 
+@windows_only
 async def test_open_then_launches_via_start_menu():
     rig = Rig([], start=["Spotify"])
     got = await rig.lane.open_then("open spotify and play some jazz")
@@ -498,6 +510,7 @@ async def test_mid_task_blocks_input_intents(text):
     ("close", None),
     ("hey claude close the current window", None),
 ])
+@windows_only
 def test_parse_close(text, target):
     assert _sig(text) == ("close", target)
 
@@ -534,6 +547,7 @@ EXPLORER2 = W(12, "Documents", "explorer")
 ADMIN_EXPLORER = W(13, "Windows", "explorer", elevated=True)
 
 
+@windows_only
 async def test_close_explorer_posts_to_topmost_only():
     rig = CloseRig([EXPLORER, CHROME, EXPLORER2])
     r = await rig.lane.try_handle("close the windows explorer")
@@ -598,6 +612,7 @@ async def test_close_allowed_mid_task():
 
 
 @pytest.mark.parametrize("process", ["windowsterminal", "powershell", "slack", "olk"])
+@windows_only
 async def test_blind_close_refuses_terminals_and_messaging(process):
     win = W(77, "Window", process)
     rig = CloseRig([win], fg=77)

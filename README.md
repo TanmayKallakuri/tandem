@@ -1,17 +1,104 @@
 # tandem
 
-Tell Claude what you want done on your Windows desktop, then watch it happen.
+Tell Claude what you want done on your Windows PC or your Mac, then watch it happen.
 
-Type it or say it. Press **Ctrl+Alt+Space** and type something like *"rename the
-screenshots on my desktop by date"*. Or turn voice on and say *"Hey Claude, find last
-month's electricity bill in Outlook and save the PDF to Documents"*. Claude takes the
-mouse and keyboard. A
-cursor of its own glides to each thing it clicks, and a small pill at the bottom of the
-screen says what it's doing. Simple commands like "open Calculator" happen instantly,
-without waiting for Claude at all.
+Type it or say it. Press the hotkey and type something like *"rename the screenshots on my
+desktop by date"*. Or turn voice on and say *"Hey Claude, find last month's electricity bill
+in my email and save the PDF to Documents"*. Claude takes the mouse and keyboard. A cursor of
+its own glides to each thing it clicks, and a small pill at the bottom of the screen says
+what it's doing. Simple commands like "open Calculator" happen instantly, without waiting for
+Claude at all.
 
-If another app already uses Ctrl+Alt+Space, tandem takes Ctrl+Shift+Space or Ctrl+Alt+J
-instead. The tray menu shows which one you got.
+| | Hotkey | If another app already uses it | tandem's icon |
+|---|---|---|---|
+| Windows | **Ctrl+Alt+Space** | Ctrl+Shift+Space, Ctrl+Alt+J or Ctrl+Alt+K | in the tray, next to the clock |
+| Mac | **Control+Shift+Space** | Command+Shift+Space, Control+Option+J or Control+Option+K | in the menu bar at the top |
+
+The icon's menu shows which hotkey you got. Below, "the menu" means that one: right-click the
+icon on Windows, click it on a Mac.
+
+## Get it
+
+Download it from [tandem-for-windows.vercel.app](https://tandem-for-windows.vercel.app) (the
+Mac version is there too) or from the
+[releases page](https://github.com/TanmayKallakuri/tandem/releases):
+
+| Your computer | File |
+|---|---|
+| Windows 11, Intel or AMD | `tandem-0.1.3-windows-x64.msi` |
+| Mac with Apple silicon (M1 or newer), macOS 14.4 or newer | `tandem-0.1.3-macos-arm64.dmg` |
+
+Either way you also need a [Claude Console](https://platform.claude.com) account, from which you
+pay Anthropic for what tandem uses. A Claude subscription doesn't cover that by itself, but
+Max, Ultra and Team plans include
+[monthly API credits](https://platform.claude.com/docs/en/about-claude/api-credits-for-subscribers)
+you can claim for it.
+
+### Windows
+
+Double-click the `.msi`. It brings everything it needs, installs for you only without
+administrator rights, takes about 400 MB of disk space and opens the setup window. The file is
+**not code-signed**: your browser may ask whether to keep it, and Windows may say it protected
+your PC. If you trust where you got it, choose **More info**, then **Run anyway**. Where Smart
+App Control is on, it blocks unsigned programs it doesn't recognise.
+
+If tandem's files ever get damaged, open the `.msi` again: it puts them back and keeps your
+settings. Remove tandem under Installed apps; it asks whether to delete your settings, logs,
+login and API key too.
+
+### Mac
+
+1. Open the `.dmg` and drag **tandem** into **Applications**. Start it from there, not from the
+   disk image.
+2. Open tandem. tandem is **not signed with an Apple developer account**, so macOS refuses the
+   first time. Close that message, open **System Settings > Privacy & Security**, scroll down to
+   the line about tandem and choose **Open Anyway**. Do this only if you trust where you got it.
+   You need it once for each new version.
+3. tandem lives in the menu bar, with no icon in the Dock, and opens its setup window. There
+   it asks for two permissions:
+   - **Screen Recording** (newer macOS calls it **Screen & System Audio Recording**), so
+     Claude can see the screen while it works on something you asked for.
+   - **Accessibility**, so Claude can click and type, and tandem can tell when you take over.
+
+   Switch tandem on for both in System Settings. If tandem then says it needs to restart, let
+   it. If you want to use voice, macOS also asks about the **Microphone**.
+
+To remove tandem:
+
+1. Turn off **Start when I log in** in its menu.
+2. If you logged in with your browser, choose **Setup…** and then **Log out**.
+3. If you gave it an API key, open **Keychain Access** (find it with Spotlight), search for
+   *tandem* and delete **tandem: Anthropic API key**.
+4. Quit tandem and drag it to the Trash.
+
+Your settings and logs stay in `~/Library/Application Support/tandem`; delete that folder too if
+you like.
+
+### The first start
+
+The setup window asks:
+
+- **How it reaches Claude.** Log in to your Console account in your browser, or paste an API
+  key.
+- **Whether it asks before big steps**, or goes ahead while you watch.
+- **Whether to talk to it.** Pick your microphone and watch it react to your voice.
+- **A first small task**, so you can see how it moves and how to take over.
+
+You can skip any of it, and open it again any time with **Setup…** in the menu. tandem starts
+by itself only if you want that: turn on **Start tandem when I log in** on the last page of the
+setup or in the menu.
+
+**From the browser login to an API key.** Both use the Claude API and are paid from a Claude
+Console account, so speed and price are the same. A key makes sense if someone gave you one, or
+if you want to see tandem's costs apart from your others:
+
+1. Create a key in the Console under [API keys](https://platform.claude.com/keys/api-keys).
+2. Choose **Setup…** in the menu.
+3. On the Claude page, choose **Use an API key**, paste it and press **Check and save**. If the
+   key works, tandem logs out of the browser account and uses the key from then on.
+
+To go back, choose **Log in with your browser** on the same page.
+
 
 ## You stay in charge
 
@@ -21,10 +108,10 @@ instead. The tray menu shows which one you got.
 - **Press Esc twice** within three seconds, or click **Stop**, to end the task. This also works
   while you have control.
 - **You decide whether it asks first.** You choose during setup, and can switch any time
-  under **Approvals** in the tray menu, even while Claude is working:
+  under **Approvals** in the menu, even while Claude is working:
   - **Ask me first.** Before steps it recognises as hard to undo, Claude pauses and shows you
     what's about to happen. Sending an email, paying, buying, permanently deleting, running or
-    pasting terminal commands and using the Run dialog wait until you approve. Sending a chat
+    pasting terminal commands and using the Windows Run dialog wait until you approve. Sending a chat
     message, submitting a form or deleting something runs after a few seconds unless you stop
     it.
   - **Go ahead, I'm watching.** Nothing waits for your approval. Ordinary steps just happen,
@@ -37,15 +124,17 @@ instead. The tray menu shows which one you got.
   Claude says about it.
 - **Passwords, PINs and card numbers are yours.** Claude gets you to the field and hands
   over, then continues once you've typed it.
-- **Known password managers, Windows Security and sign-in prompts are off limits.** Claude
-  won't operate 1Password, Bitwarden, KeePass, KeePassXC, LastPass, Dashlane or Enpass. It
-  can still see whatever is open on any of your screens, and a password manager inside your
-  browser looks like any other web page, so close or lock them while Claude works.
-- **Apps running as administrator** can't be controlled: Windows blocks input from
+- **Known password managers and sign-in prompts are off limits.** Claude won't operate
+  apps such as 1Password, Bitwarden, KeePassXC, LastPass, Dashlane or Enpass, nor Windows
+  Security or your Mac's own password and security windows. It can still see whatever is open
+  on any of your screens, and a password manager inside your browser looks like any other web
+  page, so close or lock them while Claude works.
+- **Windows security prompts, and the Mac's password prompts and lock screen, are yours.**
+  tandem waits and carries on once they close.
+- **On Windows, apps running as administrator** can't be controlled: Windows blocks input from
   normal programs to them, so tandem hands those steps to you. To operate them, restart
-  tandem as administrator from the tray menu. Do that only on a PC you trust: tandem's files
-  are in your own user folder, where any program you run could have changed them. While a
-  Windows security prompt is open, tandem waits and carries on once it closes.
+  tandem as administrator from the menu. Do that only on a PC you trust: tandem's files
+  are in your own user folder, where any program you run could have changed them.
 
 ## What it can't promise
 
@@ -80,8 +169,8 @@ ahead without asking, unless you stop it).
 
 ## Talk to it
 
-Start with `tandem --voice`, press **Ctrl+Alt+V**, or tick **Voice conversation** in the
-tray menu. Then:
+Press **Ctrl+Alt+V** (on a Mac **Control+Option+V**) or tick **Voice conversation** in the
+menu. Then:
 
 - **Say "Hey Claude", then your request**, in one breath. Or say just "Hey Claude": it
   answers "Listening.", the pill pops up to show it's listening, and your next sentence
@@ -99,26 +188,28 @@ tray menu. Then:
   reviews show on the pill. To hear them too, set `speak_replies = true` under
   `[voice]` in your settings.
 
-Speech is turned into text on your own computer:
+Speech is turned into text on your own computer. The first time, tandem downloads the speech
+model (500 MB, or 1.6 GB for the large one).
 
-| Your PC | Model | Per sentence |
+| Your computer | Model | Per sentence |
 |---|---|---|
-| NVIDIA GPU, installed with `[gpu]` | Large, good with accents | About 0.3 s. The first start takes about 20 s to warm up |
-| No GPU | Smaller, on the CPU | About 2 s |
+| Windows with an NVIDIA GPU, run from the source with `[gpu]` | Large, good with accents | About 0.3 s. Each start takes about 20 s to warm up |
+| Windows without that | Smaller, on the processor | About 2 s |
+| Mac | Smaller, on the processor | A few seconds |
 
 ## Instant commands
 
 These skip Claude and happen in well under a second, typed or spoken:
 
-- **Apps**: "open Calculator", "launch Paint", "switch to File Explorer", "go to
-  Notepad", "minimize", "maximize Notepad", "close Paint". Closing is polite: an app
-  with unsaved work still asks you to save it.
+- **Apps**: "open Calculator", "switch to Spotify", "go to Chrome", "minimize", "maximize
+  Chrome", "close Calculator". Closing is polite: an app with unsaved work still asks you to
+  save it.
 - **Getting around**: "scroll down", "scroll up a bit", "page up", "page down",
   "go back", "go forward", "new tab".
 - **Editing**: "copy", "paste", "undo", "redo", "select all", "save".
 
-*"Open Notepad and write a haiku about Mondays"* opens Notepad instantly and hands only
-the haiku to Claude.
+*"Open Notepad and write a haiku about Mondays"* (on a Mac, say TextEdit) opens the app
+instantly and hands only the haiku to Claude.
 
 ## Speed
 
@@ -141,85 +232,24 @@ To always use the same one, pick a speed:
 | **Balanced** | Claude Sonnet |
 | **Careful** | Claude Opus |
 
-What you pick in the tray menu under **Speed** stays; what you pick in the composer holds until
-you quit.
-
-## Set up
-
-### With the installer (.msi)
-
-It brings its own Python and everything else, so you need Windows 11 (Intel or AMD), about
-400 MB of disk space and a [Claude Console](https://platform.claude.com) account. Double-click
-the `.msi`: it installs for you only, without administrator rights, and opens the setup window.
-The file is **not code-signed**, so Windows may warn you about it, and Smart App Control, where
-it is on, blocks unsigned programs it doesn't recognise.
-
-tandem starts by itself only if you want that: turn on **Start when I log in to Windows** on the
-last page of the setup or in the tray menu.
-
-If tandem's files ever get damaged, open the `.msi` again: it puts them back and keeps your
-settings. Remove tandem under Installed apps; it asks whether to delete your settings, logs,
-login and API key too.
-
-It is built with `py -3.13 packaging/windows/build_msi.py`, which needs the .NET SDK.
-
-### From the source
-
-You need Windows 11, Python 3.13 ([3.13.17](https://www.python.org/downloads/release/python-31317/)
-is the last one with a Windows installer) and a [Claude Console](https://platform.claude.com)
-account, from which you pay Anthropic for what tandem uses. A Claude subscription doesn't cover
-that by itself, but Max, Ultra and Team plans include
-[monthly API credits](https://platform.claude.com/docs/en/about-claude/api-credits-for-subscribers)
-you can claim for it.
-
-```powershell
-git clone https://github.com/TanmayKallakuri/tandem; cd tandem
-py -3.13 -m venv .venv
-.venv\Scripts\pip install -e .           # with an NVIDIA GPU: .venv\Scripts\pip install -e ".[gpu]"
-.venv\Scripts\tandem                     # starts in the tray
-```
-
-The first start opens a short setup window. You choose there:
-
-- **How it reaches Claude.** Log in to your Console account in your browser, or paste an API
-  key. From a terminal, `.venv\Scripts\tandem login` and `.venv\Scripts\tandem set-api-key`
-  do the same, and with `--remove` they log out or delete the key.
-- **Whether it asks before big steps**, or goes ahead while you watch.
-- **Whether to talk to it.** Pick your microphone, watch it react to your voice, and see
-  whether your processor or your graphics card will do the listening.
-- **A first small task**, so you can see how it moves and how to take over.
-
-You can skip any of it, and open it again any time with **Setup…** in the tray menu.
-
-**From the browser login to an API key.** Both use the Claude API and are paid from a Claude
-Console account, so speed and price are the same. A key makes sense if someone gave you one, or if
-you want to see tandem's costs apart from your others:
-
-1. Create a key in the Console under [API keys](https://platform.claude.com/keys/api-keys).
-2. Right-click tandem's icon next to the clock and choose **Setup…**.
-3. On the Claude page, choose **Use an API key**, paste it and press **Check and save**. If the
-   key works, tandem logs out of the browser account and uses the key from then on. You can close
-   the window.
-
-To go back, choose **Log in with your browser** on the same page.
-
-If something seems off, `.venv\Scripts\tandem doctor --claude` checks the screen, UI
-Automation and Claude.
-
-Try a run that changes nothing first:
-
-```powershell
-.venv\Scripts\tandem run "open Notepad and write a haiku about Mondays" --dry-run
-```
+What you pick in the menu under **Speed** stays; what you pick in the box where you type holds
+until you quit.
 
 ## Settings
 
-Optional, in `%APPDATA%\tandem\config.toml`. Every line can be left out:
+Optional, in a file called `config.toml`. **Open settings folder** in the menu takes you to it:
+
+| | Folder |
+|---|---|
+| Windows | `%APPDATA%\tandem` |
+| Mac | `~/Library/Application Support/tandem` |
+
+Every line can be left out:
 
 ```toml
 speed = "auto"               # auto | fastest | balanced | careful
 cursor_speed = "balanced"    # deliberate | balanced | fast
-hotkey = "ctrl+alt+space"
+hotkey = "ctrl+alt+space"    # on a Mac the default is "ctrl+shift+space"
 approvals = "ask"            # "watch" goes ahead without waiting for your approval
 review_countdown_s = 4       # how long a step is shown before it runs; 0 doesn't show it
 backend = "auto"             # "api" uses only an API key, also one in ANTHROPIC_API_KEY
@@ -228,53 +258,112 @@ fast_lane = true             # let simple commands skip Claude
 thumbnails = true            # let Claude see small previews of your other monitors
 
 [voice]
-enabled = false              # true starts with voice on, like --voice
+enabled = false              # true starts with voice on
 require_wake_word = true     # new requests start with "Hey Claude"
 followup_window_s = 8        # seconds after a task when you can follow up without it
 speak_replies = false        # true reads results and reviews aloud, not just "Listening."
-mic_name = ""                # part of your microphone's name; "" uses the Windows default
+mic_name = ""                # part of your microphone's name; "" uses the computer's default
 ```
 
-Your standing instructions live in `%APPDATA%\tandem\preferences.md`. You can edit that
-file directly or open it from the tray menu.
+In a Mac's settings file, `alt` means Option and `cmd` means Command.
+
+Your standing instructions live in `preferences.md` in the same folder. You can edit that
+file directly or choose **Open preferences file** in the menu.
 
 ## Privacy
 
 - **Screenshots** go to Claude so it can see what it's doing. tandem doesn't save them.
+- **What you ask, and what tandem needs to carry it out** (your request, those screenshots,
+  what tandem reports about each step, such as which window is in front, and your standing
+  instructions) goes to Anthropic's API.
 - **Your login** happens on Anthropic's own page, so tandem never sees your password. It uses
   [Anthropic's command-line tool](https://github.com/anthropics/anthropic-cli) for that, which
-  it downloads the first time (12 MB). The login is kept in `%LOCALAPPDATA%\tandem\login`, in a
-  plain file that other programs you run could read. Logging out deletes it and cancels it at
-  Anthropic. An API key is kept in Windows Credential Manager instead, never in a file.
+  comes with the Windows installer and is otherwise downloaded the first time (12 MB). The login
+  is kept in a plain file that other programs you run could read, in `%LOCALAPPDATA%\tandem\login`
+  on Windows and `~/Library/Application Support/tandem/login` on a Mac. Logging out deletes it
+  and cancels it at Anthropic.
+- **An API key** is kept in Windows Credential Manager or your Mac's Keychain, never in a file.
+  After an update, macOS may ask whether tandem may read it; if you say no, add it again in
+  **Setup…**.
 - **Your voice** is turned into text on your computer. The audio never leaves it.
-- **The activity log** in `%LOCALAPPDATA%\tandem\logs` records which steps ran and how
-  long they took. It doesn't record screenshots, what was typed, or what you said, unless
+- **The activity log** records which steps ran and how long they took (**Open activity log**
+  in the menu). It doesn't record screenshots, what was typed, or what you said, unless
   you start tandem with `-v`: then it also logs what you say and what Claude writes. If tandem
   ever freezes or crashes, `crash.log` in the same folder gets the stack trace.
 - **Your clipboard** is borrowed briefly to paste longer text, because some editors drop
   characters when typing is that fast. tandem then puts back what was there, unless the app
   it pasted into stops responding. The pasted text is kept out of Windows clipboard history
-  and cloud clipboard sync.
+  and cloud clipboard sync, and on a Mac stays off your other devices.
+
+## On a Mac: what to know
+
+- The Mac version is **new and has been tried on few Macs**. Expect rough edges, and stay at
+  the screen.
+- It is **not signed with an Apple developer account**, hence **Open Anyway** above.
+- **After an update you may have to allow the permissions again.** If a switch in System
+  Settings is on but tandem says it isn't, remove tandem from that list and add it back.
+- The download is for Apple silicon only, and **has not yet been run on an Apple silicon
+  Mac**: it was tried on Intel Macs.
 
 ## Troubleshooting
 
-- **The hotkey does nothing.** Another app may own it. The tray menu shows the hotkey
-  tandem actually got, or set your own with `hotkey` in the settings.
+- **The hotkey does nothing.** Another app may own it. The menu shows the hotkey tandem
+  actually got, or set your own with `hotkey` in the settings.
+- **On a Mac, Claude can't see the screen or nothing gets clicked.** Open **Setup…** and check
+  both permissions, then restart tandem if it asks.
 - **Voice isn't hearing you.** Check that the right microphone is in use (set `mic_name`
-  if it isn't the Windows default), and with a GPU, give the first start its 20 seconds
-  to warm up.
-- **"tandem isn't connected to Claude yet."** Open **Setup…** from the tray menu and log in or
-  add an API key. The **Brain** line in the tray menu then says Claude API.
+  if it isn't the default). On a Mac, check that tandem may use the microphone in System
+  Settings. With an NVIDIA GPU, give each start its 20 seconds to warm up.
+- **"tandem isn't connected to Claude yet."** Open **Setup…** and log in or add an API key. The
+  **Brain** line in the menu then says Claude API.
 - **Claude didn't accept tandem's login.** A login runs out after some weeks. Log in again in
   **Setup…**.
 - **No credit left.** Add some in the Claude Console under
   [Billing](https://platform.claude.com/spending/billing).
-- **"Account limit reached."** New Claude Console accounts have low
-  limits, which rise as you use them. If the wait is a minute or less, tandem waits and goes on by
-  itself; otherwise it says when to try again. Yours are listed in the Console under [Rate limits](https://platform.claude.com/spending/rate-limits).
-- **It feels slow.** Claude needs a second or two to think before each step. In the tray menu,
-  check that **Speed** is on **Auto** or **Fastest**. Without an NVIDIA GPU, listening adds about two more seconds after
-  you speak; typing your request skips that.
+- **"Account limit reached."** New Claude Console accounts have low limits, which rise as you
+  use them. If the wait is a minute or less, tandem waits and goes on by itself; otherwise it
+  says when to try again. Yours are listed in the Console under
+  [Rate limits](https://platform.claude.com/spending/rate-limits).
+- **It feels slow.** Claude needs a second or two to think before each step. In the menu,
+  check that **Speed** is on **Auto** or **Fastest**. Without an NVIDIA GPU, listening adds a
+  couple of seconds or more after you speak; typing your request skips that.
+
+## Running from the source
+
+You need Python 3.13 and git.
+
+On Windows 11 ([3.13.17](https://www.python.org/downloads/release/python-31317/) is the last
+Python 3.13 with a Windows installer):
+
+```powershell
+git clone https://github.com/TanmayKallakuri/tandem; cd tandem
+py -3.13 -m venv .venv
+.venv\Scripts\pip install -e .           # with an NVIDIA GPU: .venv\Scripts\pip install -e ".[gpu]"
+.venv\Scripts\tandem                     # starts in the tray
+```
+
+On a Mac with macOS 14.4 or newer:
+
+```sh
+git clone https://github.com/TanmayKallakuri/tandem && cd tandem
+python3.13 -m venv .venv
+.venv/bin/pip install -e .
+.venv/bin/tandem                         # starts in the menu bar
+```
+
+Run from the source, the Mac permissions belong to your terminal app, so that is what you
+switch on in System Settings, and **Start when I log in** isn't offered.
+
+`tandem login` and `tandem set-api-key` do from a terminal what the setup does, and with
+`--remove` they log out or delete the key. `tandem --voice` starts with voice on.
+`tandem doctor --claude` checks the screen, the front window and Claude. To try a run that
+changes nothing:
+
+```sh
+tandem run "tell me what is on my screen" --dry-run
+```
+
+(Use the full path to `tandem` in `.venv`, as above.)
 
 ## Licence
 

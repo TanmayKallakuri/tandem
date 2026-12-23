@@ -790,7 +790,7 @@ def test_pill_narration_keeps_only_the_latest_line(qapp) -> None:  # type: ignor
 
 
 def test_composer_open_always_resets_previous_foreground(qapp, monkeypatch) -> None:  # type: ignore[no-untyped-def]
-    from tandem.ui import native
+    from tandem.host import native
     from tandem.ui.composer import Composer
 
     monkeypatch.setattr(native, "set_foreground", lambda hwnd: True)
@@ -1021,7 +1021,7 @@ def _pump(app, seconds: float) -> None:  # type: ignore[no-untyped-def]
 @pytest.fixture
 def driving(qapp, monkeypatch):  # type: ignore[no-untyped-def]
     """A surface whose real pointer sits at (100, 100), with Claude thinking."""
-    from tandem.ui import native
+    from tandem.host import native
     from tandem.ui.bridge import QtSurface
 
     monkeypatch.delenv("TANDEM_UI_REDUCE_MOTION", raising=False)
@@ -1129,7 +1129,7 @@ def test_reduced_motion_jumps_the_pointer(qapp, driving, monkeypatch) -> None:  
 
 
 def test_close_gives_the_real_pointer_back(qapp, monkeypatch) -> None:  # type: ignore[no-untyped-def]
-    from tandem.ui import native
+    from tandem.host import native
     from tandem.ui.bridge import QtSurface
 
     monkeypatch.setattr(native, "cursor_pos", lambda: (100, 100))
