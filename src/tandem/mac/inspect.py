@@ -582,6 +582,9 @@ class AxInspector:
                     self._has_focus(w.pid)):
                 return w.pid
         said = _said_front()
+        if windows and process_name_for(said) == "loginwindow" and all(
+                w.pid != said for w in windows):
+            said = 0  # the app in front has quit and none took its place (see integrity.py)
         top = next((w.pid for w in windows if w.layer == 0 and _usable(w)), 0)
         if not said or not top or said == top:
             return said or top

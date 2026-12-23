@@ -674,6 +674,23 @@ def test_a_hung_app_is_left_alone_for_a_while(mac, make):
     assert len(mac.timeouts) == asked
 
 
+def test_an_app_that_quit_leaves_no_login_window_in_front(mac, make):
+    """macOS names the login window when no app takes the place of the one that quit. Claude
+    may not operate that, so every step would be refused."""
+    App(mac, 70, "/System/Library/CoreServices/loginwindow.app").attributes["AXFrontmost"] = True
+    mac.front = 70
+    insp = make()
+    assert insp.foreground().process_name == "loginwindow"  # nothing is known: rather not
+    mac.window(1, 2, box=(0, 0, 1440, 900), layer=-2147483603)  # the desktop
+    assert insp.foreground() == TargetInfo()
+    assert insp.foreground_hwnd() == 0
+    mail(mac)
+    mac.front = 70
+    assert insp.foreground().process_name == "mail"
+    mac.window(701, 70, box=(0, 0, 1440, 900), layer=2000)  # the screen is locked
+    assert insp.foreground().process_name == "loginwindow"
+
+
 def test_nothing_in_front(mac, make):
     insp = make()
     assert insp.foreground() == TargetInfo()

@@ -7,6 +7,8 @@ tandem and take no input from it, and starting again as administrator.
 
 from __future__ import annotations
 
+from typing import Any
+
 import objc
 from AppKit import NSRunningApplication, NSWorkspace
 from Quartz import (
@@ -38,17 +40,24 @@ def secure_desktop_active() -> bool:
         bundle = front.bundleIdentifier() if front is not None else None
         if bundle in PROMPTS:
             return True
-        # macOS also names the login window when the app in front has quit and none took its
-        # place. Then it has nothing on the screen, and there is nothing to wait for.
-        return _prompt_on_screen({front.processIdentifier()} if bundle == LOGIN_WINDOW else set())
+        windows = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, kCGNullWindowID)
+        if bundle == LOGIN_WINDOW and not (
+                session.get("kCGSSessionOnConsoleKey") and _nothing_of(front, windows)):
+            return True
+        return _prompt_on_screen(windows)
 
 
-def _prompt_on_screen(prompts: set[int]) -> bool:
+def _nothing_of(login_window: Any, windows: Any) -> bool:
+    """macOS also names the login window when the app in front has quit and none took its place.
+    Then it has no window at all, not even one still fading in, and nobody is asked anything."""
+    pid = login_window.processIdentifier()
+    return bool(windows) and all(w.get(kCGWindowOwnerPID) != pid for w in windows)
+
+
+def _prompt_on_screen(windows: Any) -> bool:
     """A prompt's window may be up without its program being the one in front."""
-    prompts = prompts | {
-        app.processIdentifier() for bundle in PROMPTS
-        for app in NSRunningApplication.runningApplicationsWithBundleIdentifier_(bundle)}
-    windows = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, kCGNullWindowID)
+    prompts = {app.processIdentifier() for bundle in PROMPTS
+               for app in NSRunningApplication.runningApplicationsWithBundleIdentifier_(bundle)}
     return any(w.get(kCGWindowAlpha, 1) > 0
                and (w.get(kCGWindowOwnerPID) in prompts
                     or w.get(kCGWindowOwnerName) in PROMPT_NAMES)

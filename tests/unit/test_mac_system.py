@@ -765,6 +765,11 @@ def test_an_ordinary_desktop_is_no_security_prompt(prompts):
     {"session": None},
     {"session": {"CGSSessionScreenIsLocked": 1}},
     {"front": "com.apple.loginwindow", "windows": [{"name": "Anmeldung", "pid": 7}]},
+    {"front": "com.apple.loginwindow", "windows": [{"name": "loginwindow", "pid": 7,
+                                                    "alpha": 0.0}]},  # still fading in
+    {"front": "com.apple.loginwindow", "windows": None},  # nothing is known
+    {"front": "com.apple.loginwindow", "windows": [{"name": "Finder", "pid": 3}],
+     "session": {"kCGSSessionOnConsoleKey": 0}},  # somebody else uses the screen
     {"front": "com.apple.loginwindow", "session": {"CGSSessionScreenIsLocked": 1}},
     {"front": "com.apple.loginwindow", "windows": [{"name": "SecurityAgent", "pid": 9}]},
     {"front": "com.apple.SecurityAgent"},
@@ -781,8 +786,7 @@ def test_locked_or_asking_for_a_password(prompts, change):
 def test_an_app_that_quit_leaves_no_prompt_behind(prompts):
     """With no app to take its place, macOS says the login window is in front."""
     prompts.front = "com.apple.loginwindow"
-    prompts.windows = [{"name": "Finder", "pid": 3, "alpha": 1.0},
-                       {"name": "loginwindow", "pid": 7, "alpha": 0.0}]
+    prompts.windows = [{"name": "Finder", "pid": 3, "alpha": 1.0}]
     assert prompts.integrity.secure_desktop_active() is False
 
 
