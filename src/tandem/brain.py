@@ -45,9 +45,8 @@ from .contracts import (
 from .control import Control
 from .executor import Executor
 from .guardian import types_text
-from .inputs import parse_combo
+from .host import integrity, parse_combo
 from .prompt import build_system_prompt
-from .win import integrity
 
 try:
     from claude_agent_sdk import (

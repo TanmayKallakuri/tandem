@@ -41,7 +41,8 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QWidget
 
-from tandem.ui import ink, native, pointer, theme
+from tandem.host import native
+from tandem.ui import ink, pointer, theme
 from tandem.ui.dpi import ScreenMap
 
 log = logging.getLogger(__name__)

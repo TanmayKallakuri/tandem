@@ -18,7 +18,7 @@ from functools import lru_cache
 
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QGuiApplication
 
-from tandem.ui import native
+from tandem.host import native
 
 
 def _c(hex_rgb: str, alpha: float = 1.0) -> QColor:

@@ -207,6 +207,15 @@ class BatchOutcome:
     steps: list[StepResult] = field(default_factory=list)
 
 
+class InputCancelled(RuntimeError):
+    """A long input (typing) stopped early because the user took control."""
+
+
+class InputRejected(OSError):
+    """The system didn't take the input: a security prompt is up, or the window in front
+    belongs to a program that runs with more rights than tandem."""
+
+
 class InputDriver(Protocol):
     """Synthesizes input. Screen-space coordinates. Blocking; call from a worker thread.
 

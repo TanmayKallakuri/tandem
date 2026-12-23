@@ -89,9 +89,9 @@ from .contracts import (
 )
 from .control import Control
 from .executor import Executor
+from .host import integrity
 from .login import Login
 from .prompt import build_system_prompt
-from .win import integrity
 
 if TYPE_CHECKING:
     import anthropic

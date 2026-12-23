@@ -43,12 +43,12 @@ from PySide6.QtWidgets import (
 
 from tandem import onboarding
 from tandem.config import Config
+from tandem.host import autostart, credentials, native
 from tandem.login import BrowserLogin, LoginResult, LogoutResult, log_out, saved_login
 from tandem.onboarding import Changes, Hearing, KeyCheck, Mic, PlanState, PlanStatus
-from tandem.ui import native, theme, wording
+from tandem.ui import theme, wording
 from tandem.ui.setup_parts import Button, Choice, Glyph, Picker, Road, TaskRow, VoiceLine
 from tandem.voice.meter import LevelMeter
-from tandem.win import autostart, credentials
 
 log = logging.getLogger(__name__)
 

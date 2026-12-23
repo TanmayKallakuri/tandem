@@ -40,7 +40,8 @@ from PySide6.QtWidgets import QFrame, QPlainTextEdit, QWidget
 
 from tandem.config import SPEED_NAMES
 from tandem.contracts import Rect
-from tandem.ui import native, theme
+from tandem.host import native
+from tandem.ui import theme
 from tandem.ui.dpi import ScreenMap, map_for_point, map_for_rect, qscreen_for, qt_screen_maps
 from tandem.ui.paint import soft_shadow, tandem_mark
 

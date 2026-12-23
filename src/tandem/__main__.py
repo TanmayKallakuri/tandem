@@ -20,9 +20,7 @@ from .config import SPEED_NAMES, ConfigError, data_dir, load
 
 
 def _doctor(with_claude: bool) -> int:
-    from .capture import MssScreen
-    from .inspect import UiaInspector
-    from .win.dpi import make_dpi_aware
+    from .host import Screen, ScreenInspector, prepare_process
 
     ok = True
 
@@ -31,11 +29,11 @@ def _doctor(with_claude: bool) -> int:
         ok &= good
         print(f"  [{'ok' if good else '!!'}] {label}: {detail}")
 
-    make_dpi_aware()
+    prepare_process()
     cfg = load()
     print(f"tandem {__version__} · speed {SPEED_NAMES[cfg.speed].lower()} "
           f"({'starts with ' if cfg.speed == 'auto' else ''}{cfg.model}, effort {cfg.effort})")
-    screen = MssScreen(max_edge=cfg.max_image_edge, jpeg_quality=cfg.jpeg_quality)
+    screen = Screen(max_edge=cfg.max_image_edge, jpeg_quality=cfg.jpeg_quality)
     mons = screen.monitors()
     line(bool(mons), "monitors",
          ", ".join(f"{m.index}: {m.width}x{m.height}{'*' if m.is_primary else ''}" for m in mons))
@@ -47,7 +45,7 @@ def _doctor(with_claude: bool) -> int:
              f"{(time.perf_counter() - t) * 1000:.0f} ms")
     except Exception as exc:
         line(False, "capture", f"{exc} (is the screen locked?)")
-    insp = UiaInspector()
+    insp = ScreenInspector()
     try:
         fg = insp.foreground()
         line(bool(fg.process_name), "UI Automation",
@@ -56,14 +54,14 @@ def _doctor(with_claude: bool) -> int:
         insp.close()
 
     if with_claude and cfg.backend != "cli":
+        from .host import credentials
         from .login import saved_login
         from .onboarding import KeyCheck, check_key, check_login
-        from .win.credentials import load_api_key
 
         what, found = "API key", None  # a free request either way
         if cfg.backend == "auto" and saved_login() is not None:
             what, found = "login", asyncio.run(check_login())
-        elif key := load_api_key(allow_env=cfg.backend == "api"):
+        elif key := credentials.load_api_key(allow_env=cfg.backend == "api"):
             found = asyncio.run(check_key(key))
         line(found is KeyCheck.OK, "Claude",
              "not connected yet; run tandem login or tandem set-api-key" if found is None else
@@ -143,7 +141,7 @@ def _set_api_key(*, remove: bool) -> int:
     """Prompt for the key without echoing it, check it, store it. Never prints the key."""
     import getpass
 
-    from .win import credentials
+    from .host import credentials
 
     if remove:
         print("removed" if credentials.delete_key() else "no stored key")

@@ -453,37 +453,37 @@ def scan_start_menu() -> list[str]:
 
 
 def _real_list_windows() -> list[Any]:
-    from .win import windows
+    from .host import windows
 
     return windows.list_windows()
 
 
 def _real_activate(hwnd: int) -> bool:
-    from .win import windows
+    from .host import windows
 
     return windows.activate(hwnd)
 
 
 def _real_minimize(hwnd: int) -> bool:
-    from .win import windows
+    from .host import windows
 
     return windows.minimize(hwnd)
 
 
 def _real_maximize(hwnd: int) -> bool:
-    from .win import windows
+    from .host import windows
 
     return windows.maximize(hwnd)
 
 
 def _real_close(hwnd: int) -> bool:
-    from .win import windows
+    from .host import windows
 
     return windows.close(hwnd)
 
 
 def _real_foreground() -> int:
-    from .win import windows
+    from .host import windows
 
     return windows.foreground_hwnd()
 

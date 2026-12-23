@@ -42,7 +42,8 @@ from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QGuiApplication, QScreen
 
 from tandem.contracts import MonitorInfo, Point, Rect, SessionState, Shape
-from tandem.ui import ink, native, pointer, theme
+from tandem.host import native
+from tandem.ui import ink, pointer, theme
 from tandem.ui.composer import Composer
 from tandem.ui.dpi import ScreenMap, map_for_point, map_for_rect, qscreen_for, qt_screen_maps
 from tandem.ui.overlay import Overlay

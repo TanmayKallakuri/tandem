@@ -15,7 +15,8 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import QButtonGroup, QHBoxLayout, QVBoxLayout, QWidget
 
 from tandem.config import SPEED_NAMES
-from tandem.ui import native, theme
+from tandem.host import native
+from tandem.ui import theme
 from tandem.ui.setup_parts import Button, Choice
 from tandem.ui.setup_window import Text
 

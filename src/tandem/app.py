@@ -23,7 +23,6 @@ from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 from . import actions as act
 from . import cli_files, sdk
 from .brain import Brain, TaskResult, jsonl_logger
-from .capture import MssScreen
 from .config import (
     DEFAULT_HOTKEY,
     HOTKEY_FALLBACKS,
@@ -39,12 +38,31 @@ from .config import (
 )
 from .contracts import BatchOutcome, SessionState, Verdict
 from .control import Control
+from .dryrun import DryRunDriver
 from .executor import Executor, ExecutorSettings
 from .fastlane import FastLane
 from .glue import Route, SpokenReviewer, route_utterance, strip_wake
 from .guardian import Guardian
-from .inputs import DryRunDriver, WinInputDriver
-from .inspect import UiaInspector
+from .host import (
+    HELLO,
+    QUIT,
+    SETUP,
+    InputWatchdog,
+    RealInputDriver,
+    Screen,
+    ScreenInspector,
+    SystemCursorHider,
+    TrayServer,
+    ask_running,
+    autostart,
+    clipboard,
+    hotkey_free,
+    integrity,
+    load_api_key,
+    prepare_process,
+    reset_system_cursors,
+    say_ready,
+)
 from .login import Login, saved_login
 from .onboarding import Changes, is_done, save_settings
 from .tips import SpeedTip
@@ -55,11 +73,6 @@ from .ui.reviewer import QtReviewer
 from .ui.setup_window import SetupWindow
 from .ui.speed_card import SpeedCard
 from .voice.intents import is_refusal
-from .watchdog import InputWatchdog, hotkey_free
-from .win import autostart, clipboard, integrity
-from .win.credentials import load_api_key
-from .win.cursor import SystemCursorHider, reset_system_cursors
-from .win.single import HELLO, QUIT, SETUP, TrayServer, ask_running, say_ready
 
 if TYPE_CHECKING:
     from .voice.session import VoiceSession
@@ -119,16 +132,16 @@ class App:
         self.cfg = cfg
         self.loop = loop
         self.control = Control()
-        self.screen = MssScreen(max_edge=cfg.max_image_edge, jpeg_quality=cfg.jpeg_quality)
+        self.screen = Screen(max_edge=cfg.max_image_edge, jpeg_quality=cfg.jpeg_quality)
         # With the drawn cursor on, Claude's cursor glides on the overlay and the (hidden)
         # real one jumps straight to the target, so the real move costs nothing.
         self.cursor_hider: SystemCursorHider | None = None
         if cfg.drawn_cursor and not cfg.dry_run:
             reset_system_cursors()  # a previous run may have died with the cursor hidden
             self.cursor_hider = SystemCursorHider()
-        self.real_driver = WinInputDriver(move_s=0.0 if cfg.drawn_cursor else cfg.cursor_move_s)
+        self.real_driver = RealInputDriver(move_s=0.0 if cfg.drawn_cursor else cfg.cursor_move_s)
         self.dry_driver = DryRunDriver()
-        self.inspector = UiaInspector()
+        self.inspector = ScreenInspector()
         self.guardian = Guardian(cfg.guardian, os.getpid())
         # Task history stays in memory only: what you asked for is not written to disk.
         self.composer = Composer(speed=cfg.speed)
@@ -1268,9 +1281,7 @@ def run_app(cfg: Config, *, task: str | None = None, exit_when_done: bool = Fals
             setup: bool = False, greet: bool = True) -> int:
     import qasync
 
-    from .win.dpi import make_dpi_aware
-
-    make_dpi_aware()
+    prepare_process()
     qt = QApplication.instance() or QApplication(sys.argv)
     assert isinstance(qt, QApplication)
     qt.setQuitOnLastWindowClosed(False)

@@ -43,7 +43,8 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import QWidget
 
 from tandem.contracts import Point, Rect, SessionState, Verdict
-from tandem.ui import native, theme, wording
+from tandem.host import native
+from tandem.ui import theme, wording
 from tandem.ui.dpi import ScreenMap, contains_point
 from tandem.ui.paint import capsule_outline, soft_shadow, tandem_mark
 from tandem.ui.reviewer import Countdown

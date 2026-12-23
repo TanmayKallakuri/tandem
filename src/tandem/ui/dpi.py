@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from tandem.contracts import Point, Rect
-from tandem.ui.native import NativeMonitor
+from tandem.host import native
 
 if TYPE_CHECKING:
     from PySide6.QtGui import QScreen
@@ -102,14 +102,14 @@ def _close(a: float, b: float, tol: float) -> bool:
     return abs(a - b) <= tol
 
 
-def _phys_size_fits(q: QtScreenInfo, m: NativeMonitor) -> bool:
+def _phys_size_fits(q: QtScreenInfo, m: native.NativeMonitor) -> bool:
     w, h = m.rect[2] - m.rect[0], m.rect[3] - m.rect[1]
     # Qt rounds logical sizes, so allow a couple of physical pixels of slack.
     tol = max(2.0, q.dpr * 1.01)
     return _close(q.geometry[2] * q.dpr, w, tol) and _close(q.geometry[3] * q.dpr, h, tol)
 
 
-def _make(q: QtScreenInfo, m: NativeMonitor | None) -> ScreenMap:
+def _make(q: QtScreenInfo, m: native.NativeMonitor | None) -> ScreenMap:
     if m is not None:
         return ScreenMap(
             name=q.name, device=m.device, phys=m.rect, work=m.work,
@@ -126,26 +126,28 @@ def _make(q: QtScreenInfo, m: NativeMonitor | None) -> ScreenMap:
                      logical_origin=(float(x), float(y)), dpr=q.dpr, is_primary=(x, y) == (0, 0))
 
 
-def match_screens(qt: Sequence[QtScreenInfo], native: Sequence[NativeMonitor]) -> list[ScreenMap]:
+def match_screens(
+    qt: Sequence[QtScreenInfo], real: Sequence[native.NativeMonitor],
+) -> list[ScreenMap]:
     """Pair every Qt screen with a Win32 monitor. Order follows ``qt``."""
-    pairs: dict[int, NativeMonitor] = {}
+    pairs: dict[int, native.NativeMonitor] = {}
     used: set[int] = set()
 
     def take(qi: int, mi: int) -> None:
-        pairs[qi] = native[mi]
+        pairs[qi] = real[mi]
         used.add(mi)
 
     # 1. Device name (works for displays Qt does not have a friendly name for).
     for qi, q in enumerate(qt):
-        for mi, m in enumerate(native):
+        for mi, m in enumerate(real):
             if mi not in used and q.name and q.name.lower() == m.device.lower():
                 take(qi, mi)
                 break
-    # 2. Same origin and a size consistent with the DPR (Qt 6 keeps the native origin).
+    # 2. Same origin and a size consistent with the DPR (Qt 6 keeps the real origin).
     for qi, q in enumerate(qt):
         if qi in pairs:
             continue
-        for mi, m in enumerate(native):
+        for mi, m in enumerate(real):
             if (mi not in used and (q.geometry[0], q.geometry[1]) == (m.rect[0], m.rect[1])
                     and _phys_size_fits(q, m)):
                 take(qi, mi)
@@ -154,7 +156,7 @@ def match_screens(qt: Sequence[QtScreenInfo], native: Sequence[NativeMonitor]) -
     for qi, q in enumerate(qt):
         if qi in pairs:
             continue
-        fits = [mi for mi, m in enumerate(native) if mi not in used and _phys_size_fits(q, m)]
+        fits = [mi for mi, m in enumerate(real) if mi not in used and _phys_size_fits(q, m)]
         if len(fits) == 1:
             take(qi, fits[0])
     return [_make(q, pairs.get(qi)) for qi, q in enumerate(qt)]
@@ -202,8 +204,6 @@ def contains_point(r: Rect, p: Point, *, slack: int = 0) -> bool:
 def qt_screen_maps() -> list[ScreenMap]:
     """Current screens, paired with Win32 monitors. Needs a QGuiApplication."""
     from PySide6.QtGui import QGuiApplication
-
-    from tandem.ui import native
 
     infos = []
     for s in QGuiApplication.screens():

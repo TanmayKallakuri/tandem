@@ -21,6 +21,13 @@ from typing import Any, TypeVar
 
 from .contracts import Point, Rect, TargetInfo
 from .guardian import starts_programs
+from .outline import (
+    INTERACTIVE,
+    OUTLINE_BUDGET_S,
+    OUTLINE_MAX_DEPTH,
+    format_header,
+    format_line,
+)
 from .win import integrity
 
 log = logging.getLogger(__name__)
@@ -28,17 +35,6 @@ log = logging.getLogger(__name__)
 T = TypeVar("T")
 
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
-OUTLINE_MAX_DEPTH = 14
-OUTLINE_BUDGET_S = 1.2
-OUTLINE_NAME_MAX = 60
-
-INTERACTIVE = frozenset(
-    {
-        "Button", "SplitButton", "Edit", "ComboBox", "CheckBox", "RadioButton", "Hyperlink",
-        "MenuItem", "ListItem", "TabItem", "TreeItem", "Slider", "Spinner", "DataItem",
-        "Document",
-    }
-)
 
 # --------------------------------------------------------------------------- pure pieces
 
@@ -129,27 +125,6 @@ def _query_process_name(pid: int) -> str:
         return buf.value.replace("/", "\\").rsplit("\\", 1)[-1].lower()
     finally:
         kernel32.CloseHandle(handle)
-
-
-def format_line(
-    kind: str, name: str, bounds: Rect, to_frame: Callable[[Point], Point]
-) -> str:
-    """``Button "Send" @ (cx, cy) size WxH`` with centre and size in frame space."""
-    x0, y0, x1, y1 = bounds
-    cx, cy = to_frame(((x0 + x1) // 2, (y0 + y1) // 2))
-    fx0, fy0 = to_frame((x0, y0))
-    fx1, fy1 = to_frame((x1, y1))
-    w, h = max(1, abs(fx1 - fx0)), max(1, abs(fy1 - fy0))
-    clean = " ".join(name.replace('"', "'").split())
-    if len(clean) > OUTLINE_NAME_MAX:
-        clean = clean[: OUTLINE_NAME_MAX - 1] + "…"
-    label = f'{kind} "{clean}"' if clean else kind
-    return f"{label} @ ({cx}, {cy}) size {w}x{h}"
-
-
-def format_header(title: str, process_name: str) -> str:
-    clean = " ".join(title.replace('"', "'").split())
-    return f'Window "{clean}" ({process_name or "unknown"})'
 
 
 def _rect_of(ctrl_rect: Any) -> Rect:

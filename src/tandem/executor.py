@@ -32,7 +32,9 @@ from .contracts import (
     Action,
     BatchOutcome,
     Frame,
+    InputCancelled,
     InputDriver,
+    InputRejected,
     InputWatch,
     Inspector,
     Point,
@@ -49,8 +51,7 @@ from .contracts import (
 )
 from .control import Control
 from .guardian import Guardian, needs_focus
-from .inputs import InputCancelled, InputRejected
-from .win import integrity
+from .host import integrity
 
 log = logging.getLogger(__name__)
 
