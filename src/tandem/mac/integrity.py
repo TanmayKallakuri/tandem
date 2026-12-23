@@ -67,13 +67,13 @@ def _prompt_on_screen(windows: Any) -> bool:
              NSRunningApplication.runningApplicationsWithBundleIdentifier_(LOGIN_WINDOW)}
     prompts = {app.processIdentifier() for bundle in PROMPTS
                for app in NSRunningApplication.runningApplicationsWithBundleIdentifier_(bundle)}
-    return any(w.get(kCGWindowAlpha, 1) > 0
-               and (w.get(kCGWindowOwnerPID) in prompts
-                    or (w.get(kCGWindowLayer, 0) >= ASKED_AT
-                        and (w.get(kCGWindowOwnerPID) in login
-                             or w.get(kCGWindowOwnerName) == "loginwindow"))
-                    or w.get(kCGWindowOwnerName) in PROMPT_NAMES)
-               for w in windows or ())
+    for w in windows or ():
+        pid, name = w.get(kCGWindowOwnerPID), w.get(kCGWindowOwnerName)
+        if (pid in login or name == "loginwindow") and w.get(kCGWindowLayer, 0) >= ASKED_AT:
+            return True  # still fading in, too
+        if (pid in prompts or name in PROMPT_NAMES) and w.get(kCGWindowAlpha, 1) > 0:
+            return True
+    return False
 
 
 def own_integrity() -> int:

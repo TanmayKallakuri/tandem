@@ -773,6 +773,7 @@ def test_an_ordinary_desktop_is_no_security_prompt(prompts):
     {"front": "com.apple.loginwindow", "windows": [{"name": "SecurityAgent", "pid": 9}]},
     # whether to shut down, with the app that was in front still said to be there (macOS 15)
     {"windows": [{"name": "loginwindow", "pid": 7, "layer": 1000}]},
+    {"windows": [{"name": "loginwindow", "pid": 7, "layer": 1000, "alpha": 0.0}]},
     {"windows": [{"name": "Anmeldung", "pid": 7, "layer": 1000}],
      "agents": {"com.apple.loginwindow": [7]}},
     {"front": "com.apple.SecurityAgent"},
