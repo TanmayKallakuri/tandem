@@ -1,4 +1,4 @@
-"""Where everyone starts (the fastest speed), and telling them once that there are others."""
+"""Where everyone starts (Auto), and telling them once how it picks and what else there is."""
 
 import asyncio
 import json
@@ -10,6 +10,8 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from PySide6.QtCore import QEvent, Qt
+from PySide6.QtGui import QKeyEvent
 from PySide6.QtWidgets import QApplication
 
 from tandem import app as app_mod
@@ -27,8 +29,8 @@ def qt():
     return QApplication.instance() or QApplication([])
 
 
-def test_everyone_starts_with_haiku():
-    assert Config().speed == Composer().speed == "fastest"
+def test_everyone_starts_on_auto_which_starts_with_haiku():
+    assert Config().speed == Composer().speed == "auto"
     assert Config().model == "claude-haiku-5-5"
 
 
@@ -41,6 +43,14 @@ def test_a_chosen_speed_stays_and_has_two_names():
     assert dict(SPEEDS) == SPEED_NAMES and SPEED_NAMES["default"] == "Balanced"
 
 
+def test_the_keys_in_the_task_box():
+    box = Composer()
+    for key, speed in ((Qt.Key.Key_3, "careful"), (Qt.Key.Key_1, "fastest"),
+                       (Qt.Key.Key_2, "default"), (Qt.Key.Key_0, "auto")):
+        box.handle_key(QKeyEvent(QEvent.Type.KeyPress, key, Qt.KeyboardModifier.ControlModifier))
+        assert box.speed == speed
+
+
 # ============================================================================ the counter
 
 
@@ -51,11 +61,19 @@ def test_the_counter_survives_a_restart_and_keeps_only_a_number():
         tip.count()
     assert SpeedTip().due
     assert json.loads((config_dir() / FILE).read_text()) == {
-        "commands": TELL_AFTER, "speeds_told": False}
+        "commands": TELL_AFTER, "auto_told": False}
     SpeedTip().done()
     tip = SpeedTip()
     tip.count()
     assert not tip.due and tip.commands == TELL_AFTER
+
+
+def test_someone_from_an_earlier_version_hears_of_auto_once():
+    config_dir().mkdir(parents=True)
+    (config_dir() / FILE).write_text('{"commands": 5, "speeds_told": true}')
+    assert SpeedTip().due
+    SpeedTip().done()
+    assert not SpeedTip().due
 
 
 @pytest.mark.parametrize("text", ["", "[]", '{"commands": null, "speeds_told": 0}', "\x00"])
@@ -114,7 +132,7 @@ async def test_after_a_few_commands_the_speeds_are_shown_once(rig):
     assert rig.app.speed_card is None
     await ask(rig)
     card = rig.app.speed_card
-    assert card.isVisible() and card.choices["fastest"].isChecked()
+    assert card.isVisible() and card.choices["auto"].isChecked()
     card.choices["default"].click()
     assert rig.app.cfg.speed == "default" and rig.saved == [{("", "speed"): "default"}]
     assert card.isVisible()  # until they are done with it
@@ -251,3 +269,10 @@ def test_the_card_follows_the_tray():
     card = SpeedCard("fastest")
     card.show_speed("careful")
     assert [k for k, c in card.choices.items() if c.isChecked()] == ["careful"]
+
+
+async def test_with_claude_code_there_is_no_card(rig):
+    """There nobody takes over, so it would promise something that doesn't happen."""
+    rig.app.cfg = rig.app.brain.cfg = replace(Config(), backend="cli")
+    await ask(rig, TELL_AFTER + 1)
+    assert rig.app.speed_card is None

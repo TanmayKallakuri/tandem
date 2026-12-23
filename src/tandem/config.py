@@ -10,21 +10,27 @@ from typing import Any, Literal
 
 from .voice.config import VoiceConfig
 
-Speed = Literal["fastest", "default", "careful"]
+Speed = Literal["auto", "fastest", "default", "careful"]
+Tier = Literal["fastest", "default", "careful"]
 Backend = Literal["auto", "cli", "api"]
 CursorSpeed = Literal["deliberate", "balanced", "fast"]
 Approvals = Literal["ask", "watch"]
 
-# Model speed tiers: (model id, effort). Haiku is where everyone starts: most requests are
-# short. Sonnet for jobs with more to them, Opus when judgement matters more than pace.
+# Model speed tiers: (model id, effort), quickest first. Most requests are short, so Haiku takes
+# them. Sonnet is for jobs with more to them, Opus for when judgement matters more than pace.
 MODELS: dict[str, tuple[str, str]] = {
     "fastest": ("claude-haiku-5-5", "low"),
-    "default": ("claude-sonnet-5-5", "low"),
-    "careful": ("claude-opus-5-5", "medium"),
+    "default": ("claude-sonnet-5-6", "low"),
+    "careful": ("claude-opus-5-6", "medium"),
 }
-# What people see. The middle one used to be where everyone started, hence its setting.
+TIERS: tuple[Tier, ...] = ("fastest", "default", "careful")
+CLAUDES: dict[Tier, str] = {
+    "fastest": "Claude Haiku", "default": "Claude Sonnet", "careful": "Claude Opus",
+}
+# What people see. On Auto, where everyone starts, tandem picks the tier for each request
+# (`tandem.pick`). "default" is what everyone started with once, hence that setting's name.
 SPEED_NAMES: dict[str, str] = {
-    "fastest": "Fastest", "default": "Balanced", "careful": "Careful",
+    "auto": "Auto", "fastest": "Fastest", "default": "Balanced", "careful": "Careful",
 }
 
 DEFAULT_HOTKEY = "ctrl+alt+space"
@@ -113,7 +119,7 @@ class GuardianConfig:
 
 @dataclass(frozen=True)
 class Config:
-    speed: Speed = "fastest"
+    speed: Speed = "auto"
     cursor_speed: CursorSpeed = "balanced"
     hotkey: str = DEFAULT_HOTKEY
     monitor: int = 0  # 0 = the monitor holding the foreground window when a task starts
@@ -133,6 +139,7 @@ class Config:
     # without a login, to the key you stored. "api": only a key, and one in ANTHROPIC_API_KEY
     # counts too. "cli": the Claude Code you are signed in to yourself. tandem never picks or
     # suggests "cli": Anthropic doesn't let apps made for others run on people's Claude plans.
+    # There "auto" speed is always Claude Haiku: a session there keeps the Claude it began with.
     backend: Backend = "auto"
     streamed_execution: bool = True  # api backend: start acting while Claude writes
     drawn_cursor: bool = True  # hide the real cursor, draw Claude's
@@ -142,18 +149,23 @@ class Config:
     voice: VoiceConfig = field(default_factory=VoiceConfig)
 
     @property
+    def tier(self) -> Tier:
+        """The one they picked, or the one that starts on Auto."""
+        return "fastest" if self.speed == "auto" else self.speed
+
+    @property
     def model(self) -> str:
-        return MODELS[self.speed][0]
+        return MODELS[self.tier][0]
 
     @property
     def effort(self) -> str:
-        return MODELS[self.speed][1]
+        return MODELS[self.tier][1]
 
     @property
     def thinking(self) -> dict[str, str] | None:
-        """Haiku can skip thinking entirely; Sonnet/Opus 5.5 reject "disabled", so they keep
+        """Haiku can skip thinking entirely; Sonnet and Opus reject "disabled", so they keep
         adaptive thinking held down by low effort."""
-        return {"type": "disabled"} if self.speed == "fastest" else None
+        return {"type": "disabled"} if self.tier == "fastest" else None
 
     @property
     def cursor_move_s(self) -> float:
@@ -208,7 +220,7 @@ def from_dict(data: dict[str, Any]) -> Config:
         cfg = replace(cfg, guardian=GuardianConfig(
             **{k: tuple(str(x).lower() for x in v) for k, v in guardian_raw.items()}
         ))
-    _check("speed", cfg.speed, MODELS)
+    _check("speed", cfg.speed, SPEED_NAMES)
     _check("cursor_speed", cfg.cursor_speed, CURSOR_MOVE_S)
     _check("approvals", cfg.approvals, {"ask": 1, "watch": 1})
     _check("backend", cfg.backend, {"auto": 1, "cli": 1, "api": 1})

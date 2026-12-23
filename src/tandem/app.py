@@ -478,10 +478,12 @@ class App:
     # ------------------------------------------------------------------ speeds
 
     def _command_done(self) -> None:
-        """One more request is finished. After a few, say once that there are other speeds."""
+        """One more request is finished. After a few, say once how Claude picks its speed."""
         if self.on_task_done is not None:  # "tandem run": a single task
             return
-        if self.cfg.speed != "fastest":
+        if self.cfg.backend == "cli":  # nobody takes over there: the card would be wrong
+            return
+        if self.cfg.speed != "auto":
             self.speed_tip.done()  # their settings say so: they know
         self.speed_tip.count()
         if self.speed_tip.due:

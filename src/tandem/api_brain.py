@@ -20,17 +20,25 @@ Doc facts relied on (all from platform.claude.com/docs/en/…):
   and unvalidated, so the accumulated JSON may be partial/invalid
                                           (agents-and-tools/tool-use/fine-grained-tool-streaming)
 * prompt caching: tools -> system -> messages prefix; max 4 breakpoints; 20-block lookback;
-  min prefix 512 tokens on 5.5 models; ttl "1h" at 2x write       (build-with-claude/prompt-caching)
+  min prefix 512 tokens on these models; ttl "1h" at 2x write     (build-with-claude/prompt-caching)
 * computer use: one breakpoint after system+tools, up to three on the last tool_result of the
   most recent turns; keep ~3 screenshots and prune in batches, never one per turn
                                           (agents-and-tools/tool-use/computer-use-tool)
-* thinking: Haiku 5.5 accepts {"type": "disabled"} at effort <= high; Sonnet 5.5 rejects
-  "disabled" but accepts {"type": "between_tools"} (no other field); Opus 5.5 is adaptive
-  only. Effort lives in output_config.effort.   (build-with-claude/thinking/reference/configuration)
+* thinking: Haiku 5.5 accepts {"type": "disabled"} at effort <= high; Sonnet 5.6 and Opus 5.6
+  are adaptive only. Effort lives in output_config.effort.
+                                                (build-with-claude/thinking/reference/configuration)
 * a thinking block is only valid while everything before it is unchanged, so removing a
-  screenshot means removing every later thinking block too. That includes the progress notes
-  "between_tools" returns, and `drop_block` can't do it for us there (it needs "adaptive").
+  screenshot means removing every later thinking block too.
                       (build-with-claude/preserved-thinking/fix-bound-to-a-different-conversation)
+* a conversation may change models at any point as long as system, tools and earlier messages
+  stay the same; blocks the new model can't read are dropped without an error
+                                                             (build-with-claude/preserved-thinking)
+* a tool loop is one turn with one thinking setting; if it changes between a tool call and its
+  result there is no error, but thinking stays off
+                                               (build-with-claude/thinking/reference/tool-use)
+* Haiku 5.5 can take the user's words for untrusted text when they arrive inside a tool_result;
+  they go in a text block of their own after it, notes from us in another
+                                       (prompt-engineering/prompting-claude-haiku-5-5, mid-turn)
 """
 
 from __future__ import annotations
@@ -49,9 +57,10 @@ from typing import TYPE_CHECKING, Any
 
 from . import actions as act
 from . import executor as executor_mod
-from . import sdk
+from . import pick, sdk
 from .brain import (
     FINISHED_MSG,
+    LOOK_FIRST,
     REMEMBER_HELP,
     STOPPED,
     TOOL_NAMES,
@@ -64,11 +73,12 @@ from .brain import (
     _why_failed,
     quiet_after,
 )
-from .config import Config, preferences_path
+from .config import CLAUDES, MODELS, TIERS, Config, Tier, preferences_path
 from .contracts import (
     Action,
     ActionError,
     BatchOutcome,
+    BatchStatus,
     InputWatch,
     Inspector,
     Reviewer,
@@ -104,6 +114,11 @@ SPEND_CAP = "enforced_spend_limit_reached"  # a 429 that lasts until next month
 STATIC_CACHE_TTL = "1h"  # tools + system rarely change; a task gap can exceed 5 minutes
 SERIAL_TOOLS = frozenset({"screenshot", "act", "wait_for_user", "remember"})
 DONE_WORD = "done"
+# On Auto a stronger Claude takes over from the quickest after this many requests (the job is
+# longer than it sounded), and from anyone after this many batches in a row that went wrong.
+QUICK_TURNS = 6
+TROUBLE = 2
+TRUSTED_TURNS = 2  # a job this short may end without another look at the screen
 CUT_OFF_PLACEHOLDER = "[reply cut off]"
 CANCEL_GRACE_S = 10.0  # how long a step already under way may take to finish when cut off
 TRANSIENT_ERRORS = frozenset({"overloaded_error", "api_error"})  # error types worth a retry
@@ -113,12 +128,21 @@ _FRAME_HEADER = re.compile(r"^Frame \d+ ·", re.MULTILINE)  # Brain._header, abo
 # ============================================================================ tool definitions
 
 
-def tool_definitions() -> list[dict[str, Any]]:
-    """The seven tandem tools as Messages API tool definitions (mirrors Brain._server)."""
+HAND_OVER_TOOL: dict[str, Any] = {
+    "name": "hand_over",
+    "description": "Give this job to a stronger Claude, which goes on from here and knows all "
+                   "that was said and done. Best called on its own, before the first step.",
+    "input_schema": {"type": "object", "properties": {}}}
+
+
+def tool_definitions(*, hand_over: bool = False) -> list[dict[str, Any]]:
+    """The seven tandem tools as Messages API tool definitions (mirrors Brain._server), and on
+    Auto the one that brings in a stronger Claude."""
     frame_prop = {"type": "integer",
                   "description": "Frame number of the screenshot you are looking at"}
     point = {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}
     return [
+        *([HAND_OVER_TOOL] if hand_over else []),
         {"name": "screenshot",
          "description": "See the screen now (waits until it stops changing). With several "
                         "monitors, pass `monitor` (its number from the header) to switch to "
@@ -146,7 +170,8 @@ def tool_definitions() -> list[dict[str, Any]]:
                  "done": {"type": "string",
                           "description": "Only when this batch completes the whole task and "
                                          "you are sure it will work: one short sentence for "
-                                         "the user. The task then ends without another look."},
+                                         "the user. A short task then ends without "
+                                         "another look."},
              },
              "required": ["frame", "actions"]}},
         {"name": "zoom",
@@ -195,17 +220,11 @@ def tool_definitions() -> list[dict[str, Any]]:
     ]
 
 
-def thinking_for(model: str, cfg: Config) -> dict[str, str] | None:
+def thinking_for(model: str, effort: str) -> dict[str, str] | None:
     """The `thinking` request field for this model, or None to omit it (adaptive default).
-
-    Haiku 5.5 can switch thinking off; Sonnet 5.5 rejects "disabled" but accepts
-    "between_tools" (no up-front thinking, accepted at effort <= high); Opus 5.5 is adaptive
-    only, held down by low effort."""
-    low_enough = cfg.effort in ("low", "medium", "high")
-    if model.startswith("claude-haiku-5-5") and low_enough:
+    Haiku 5.5 can switch thinking off; the others are adaptive only, held down by effort."""
+    if model.startswith("claude-haiku-5-5") and effort in ("low", "medium", "high"):
         return {"type": "disabled"}
-    if model.startswith("claude-sonnet-5-5") and low_enough:
-        return {"type": "between_tools"}
     return None
 
 
@@ -616,6 +635,8 @@ class Turn:
 
 
 class ApiBrain(Brain):
+    steers_in_replies = False  # `_attach_notes` puts them where Claude knows who said it
+
     def __init__(
         self,
         *,
@@ -661,6 +682,156 @@ class ApiBrain(Brain):
         # What Claude must hear with the next request because history doesn't show it: steps
         # that ran before a reply was cut off, guidance a failed task never got to.
         self._notes: list[str] = []
+        self._tier: Tier = cfg.tier  # who is at work
+        self._last: Tier | None = None  # who did the previous task of this conversation
+        self._turns = 0  # requests this task has taken
+        self._trouble = 0  # batches in a row that went wrong
+        self._by: Tier | None = None  # who gave the last reply
+        self._takes_over = ""  # what the one who takes over needs to hear; {} is its name
+        self._says_who: tuple[dict[str, Any], str] | None = None  # see `_say_who`
+        self._asked_for = False  # they named the Claude they want: nobody else takes over
+        self._tier_turns = 0  # requests since this Claude took over
+        self._answered: set[Tier] = set()  # these work with this account
+        self._refused: Tier | None = None  # turned down just now, perhaps for this account only
+        self._missing: set[Tier] = set()  # this account can't use these
+
+    # ------------------------------------------------------------------ who is at work
+
+    @property
+    def auto(self) -> bool:
+        return self.cfg.speed == "auto"
+
+    async def set_speed(self, speed: str) -> None:
+        await super().set_speed(speed)
+        self._use(self.cfg.tier)
+
+    def _use(self, tier: Tier) -> None:
+        if tier != self._tier:
+            self._tier_turns = self._trouble = 0
+        self._tier = tier
+        self._model = MODELS[tier][0]
+        if self._says_who is not None:
+            block, text = self._says_who
+            block["text"] = text.format(CLAUDES[tier])
+
+    def _say_who(self, text: str) -> None:
+        """A note with the name of who is at work. Until somebody has answered it, it changes
+        with them: a request can still be turned down and go to another one."""
+        text = f"(From tandem, not from the user: {text})"
+        block = {"type": "text", "text": text.format(CLAUDES[self._tier])}
+        self._says_who = (block, text)
+        if self._messages and self._messages[-1]["role"] == "user":
+            self._messages[-1]["content"].append(block)
+        else:
+            self._messages.append({"role": "user", "content": [block]})
+
+    def _nearest(self, tier: Tier) -> Tier:
+        """``tier``, or if this account can't use it the next stronger one, or else weaker."""
+        able = [x for x in TIERS if x not in self._missing]
+        at = TIERS.index(tier)
+        return next((x for x in able if TIERS.index(x) >= at), able[-1])
+
+    def _switch(self, to: Tier, why: str) -> bool:
+        """Let another Claude go on with this task. False if that's the one at work."""
+        to = self._nearest(to)
+        if not self.auto or to == self._tier:
+            return False
+        self._log_event({"event": "switch", "from": self._tier, "to": to, "why": why,
+                         "turn": self._turns})
+        self._use(to)
+        self.surface.narrate(f"{CLAUDES[to]} is taking over")
+        return True
+
+    def _review_progress(self) -> None:
+        """Before a request: is the right Claude at work?"""
+        to = self._tier
+        for said in self._steers:
+            asked = pick.named(said) is not None
+            if asked or not self._asked_for:
+                self._asked_for = self._asked_for or asked
+                to = pick.for_remark(said, to)
+        if self._switch(to, "remark") or self._asked_for:
+            return  # they said it themselves: nothing to explain
+        if self._trouble >= TROUBLE:
+            why, reason = "trouble", "the last steps didn't work"
+        elif self._tier == "fastest" and self._tier_turns >= QUICK_TURNS:
+            why, reason = "long", "this job is longer than it looked"
+        else:
+            return
+        if self._switch(pick.above(self._tier), why):
+            self._takes_over = (f"{reason}, so {{}} takes over. Look at the screen with fresh "
+                                "eyes and don't repeat what didn't work.")
+
+    def _in_tool_loop(self) -> bool:
+        last = self._messages[-1] if self._messages else None
+        return last is not None and last["role"] == "user" and any(
+            b.get("type") == "tool_result" for b in last["content"])
+
+    def _end_turn(self, text: str) -> None:
+        """Close a tool loop that nobody is going on with. The next Claude may think, the one
+        before may not have, and in the same turn that can't be changed any more."""
+        if self._in_tool_loop():
+            self._messages.append({"role": "assistant", "content": [
+                {"type": "text", "text": text}]})
+
+    def _before_request(self) -> None:
+        """Settle who takes the next request, and add what they need to hear."""
+        self._review_progress()
+        if self._by != self._tier and self._in_tool_loop():
+            self._end_turn(f"{CLAUDES[self._tier]} takes over from here.")
+            if not self._takes_over and not self._notes and not self._steers:
+                self._takes_over = "{} goes on with this."  # a turn needs something to answer
+        if self._takes_over:
+            self._say_who(self._takes_over)
+            self._takes_over = ""
+        self._attach_notes()
+
+    def _batch_went(self, status: BatchStatus) -> None:
+        if status == "failed":
+            self._trouble += 1
+        elif status == "completed":
+            self._trouble = 0
+
+    async def t_hand_over(self, args: dict[str, Any]) -> dict[str, Any]:
+        if self._asked_for:
+            return _error("They asked for you by name. Go on yourself.")
+        if not self._switch(pick.above(self._tier), "asked"):
+            return _error("There is no stronger Claude to hand this to. Go on yourself.")
+        self._takes_over = ("{} goes on with this now. Do what they asked, starting from the "
+                            "newest screenshot.")
+        return {"content": [_text("Handed over.")]}
+
+    def _look_first(self) -> bool:
+        """A quick job may end on Claude's word. After a longer or harder one it looks once
+        more, at any speed."""
+        return (self._turns > TRUSTED_TURNS or self._tier == "careful"
+                or (self.auto and self._tier != "fastest"))
+
+    def _step_back(self, exc: BaseException) -> bool:
+        """The Claude picked on Auto was turned down (some accounts can't use every model):
+        go on with the next one down. Not for one that has answered before: then the request
+        is what's wrong."""
+        import anthropic
+
+        if (not self.auto or self._tier in self._answered or self._tier == TIERS[0]
+                or not isinstance(exc, anthropic.BadRequestError | anthropic.NotFoundError
+                                  | anthropic.PermissionDeniedError)):
+            return False
+        self._refused = self._refused or self._tier
+        log.warning("%s was turned down (%s)", self._model, exc.status_code)
+        weaker = TIERS[:TIERS.index(self._tier)]
+        self._use([x for x in weaker if x not in self._missing][-1])
+        return True
+
+    def _worked(self) -> None:
+        """A request was answered, so what was turned down on the way isn't for this account."""
+        self._answered.add(self._tier)
+        self._by = self._tier
+        self._says_who = None
+        if self._refused is not None:
+            low, high = TIERS.index(self._tier), TIERS.index(self._refused)
+            self._missing.update(TIERS[low + 1:high + 1])
+            self._refused = None
 
     # ------------------------------------------------------------------ connection
 
@@ -669,7 +840,7 @@ class ApiBrain(Brain):
         if self._max_tokens_override:
             return self._max_tokens_override
         # adaptive thinking spends output tokens inside max_tokens; leave it room
-        return 2048 if thinking_for(self._model, self.cfg) is not None else 4096
+        return 2048 if thinking_for(self._model, MODELS[self._tier][1]) is not None else 8192
 
     def _build_system(self) -> str:
         prefs = preferences_path()
@@ -681,6 +852,7 @@ class ApiBrain(Brain):
         return build_system_prompt(
             monitor_desc=desc,
             preferences=prefs.read_text(encoding="utf-8") if prefs.exists() else "",
+            hand_over=self.auto, looks_again=True,
         )
 
     async def connect(self) -> Any:  # type: ignore[override]
@@ -701,7 +873,10 @@ class ApiBrain(Brain):
                 self._api = (self._client_factory or anthropic.AsyncAnthropic)(
                     **options, max_retries=0)
                 self._system_text = self._build_system()
+                self._tools = tool_definitions(hand_over=self.auto)
                 self._messages = []
+                self._last = None
+                self._missing = set()  # perhaps it was only the request: ask again now and then
                 self._connected_key = self._session_key()
             return self._api
 
@@ -724,6 +899,9 @@ class ApiBrain(Brain):
         async with self._connect_lock:
             self._messages = []
             self._notes = []
+            self._last = None
+            self._missing = set()
+            self._tools = tool_definitions(hand_over=self.auto)
             self._s = type(self._s)()
             self._connected_key = None
             if self._api is not None:
@@ -739,19 +917,18 @@ class ApiBrain(Brain):
     # ------------------------------------------------------------------ history helpers
 
     def _attach_notes(self) -> None:
-        """Pending notes, and steering that arrived while a tool ran, ride along as user text
-        on the next request (Brain's frame replies already carry steering; this catches
-        text-only tool results)."""
-        said = [*self._notes, self._take_steers()]
-        self._notes = []
-        text = "\n\n".join(s for s in said if s)
-        if not text:
+        """Pending notes, and what they said while a tool ran, go in as user text with the next
+        request: after the tool results, each in a block of its own, their words as they said
+        them. Inside a tool result Claude may take them for something on the screen."""
+        said = [s for s in (*self._notes, *self._steers) if s]
+        self._notes, self._steers = [], []
+        if not said:
             return
-        block = {"type": "text", "text": text}
+        blocks = [{"type": "text", "text": s} for s in said]
         if self._messages and self._messages[-1]["role"] == "user":
-            self._messages[-1]["content"].append(block)
+            self._messages[-1]["content"].extend(blocks)
         else:
-            self._messages.append({"role": "user", "content": [block]})
+            self._messages.append({"role": "user", "content": blocks})
 
     def _note_ran(self, why: str) -> str:
         """Keep a record of streamed steps whose result never made it into history. Returns a
@@ -841,10 +1018,10 @@ class ApiBrain(Brain):
                         "cache_control": {"type": "ephemeral", "ttl": STATIC_CACHE_TTL}}],
             "tools": tools,
             "messages": self._request_messages(),
-            "output_config": {"effort": self.cfg.effort},
+            "output_config": {"effort": MODELS[self._tier][1]},
             "stream": True,
         }
-        thinking = thinking_for(self._model, self.cfg)
+        thinking = thinking_for(self._model, MODELS[self._tier][1])
         if thinking is not None:
             params["thinking"] = thinking
         return params
@@ -977,7 +1154,7 @@ class ApiBrain(Brain):
                     limit_wait -= wait
                     log.info("API rate limit; waiting %.1fs", wait)
                     await self._wait_out_limit(wait)
-                    self._attach_notes()  # what they said meanwhile
+                    self._before_request()  # what they said meanwhile
                     continue
                 if _retryable(exc) and attempt < MAX_RETRIES and not self._side_effects:
                     delay = self._retry_delays[min(attempt, len(self._retry_delays) - 1)]
@@ -987,10 +1164,13 @@ class ApiBrain(Brain):
                     if self.control.stopped:
                         raise _StoppedError from None
                     continue
+                if not self._side_effects and self._step_back(exc):
+                    continue
                 raise
             finally:
                 self._stream_task = None
-            self._log_event({"event": "turn", "stop": turn.stop_reason,
+            self._worked()
+            self._log_event({"event": "turn", "tier": self._tier, "stop": turn.stop_reason,
                              "first_token_ms": turn.first_token_ms,
                              "ms": round((time.monotonic() - t0) * 1000),
                              "streamed_act": bool(turn.streamed and turn.streamed.began),
@@ -1027,10 +1207,13 @@ class ApiBrain(Brain):
 
     # ------------------------------------------------------------------ tools
 
+    def _tool_names(self) -> tuple[str, ...]:
+        return (*TOOL_NAMES, "hand_over") if self.auto else TOOL_NAMES
+
     async def _dispatch(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         if self._finished:
             return _error(FINISHED_MSG)
-        handler = getattr(self, f"t_{name}", None) if name in TOOL_NAMES else None
+        handler = getattr(self, f"t_{name}", None) if name in self._tool_names() else None
         if handler is None:
             return _error(f"Unknown tool {name!r}")
         self._tool_calls[name] = self._tool_calls.get(name, 0) + 1
@@ -1054,6 +1237,7 @@ class ApiBrain(Brain):
                 res = _error("\n".join([f"{name} failed: {exc}", *_step_lines(sa.done_steps)]))
             return to_tool_result(tid, res)
         if tid in turn.invalid:
+            self._trouble += 1
             return _invalid_json_result(tid, turn.invalid[tid])
         try:
             res = await self._dispatch(name, block.get("input") or {})
@@ -1067,6 +1251,7 @@ class ApiBrain(Brain):
         assert sa.cited is not None
         async with self._screen_lock:
             if sa.problem:
+                self._trouble += 1
                 await sa.cancel()
                 outcome = BatchOutcome("failed", "", sa.done_steps)
                 lines = [f"INPUT PROBLEM: {sa.problem}. {len(sa.done_steps)} step(s) had "
@@ -1093,6 +1278,7 @@ class ApiBrain(Brain):
             **({"error": _why_failed(outcome.steps)}
                if outcome.status == "failed" else {}),
         })
+        self._batch_went(outcome.status)
         lead = f"{outcome.status.upper()}: {outcome.message}"
         if outcome.status == "interrupted" and self.control.paused:
             self.surface.set_state(SessionState.PAUSED)
@@ -1107,9 +1293,11 @@ class ApiBrain(Brain):
 
         lines = [lead, *_step_lines(outcome.steps)]
         done = args.get("done")
-        if (outcome.status == "completed" and isinstance(done, str) and done.strip()
-                and not self._steers):
-            self._finished = " ".join(done.split())[:300]
+        ends = outcome.status == "completed" and isinstance(done, str) and bool(done.strip())
+        if ends and self._look_first():
+            lines.append(LOOK_FIRST)
+        elif ends and not self._steers:
+            self._finished = " ".join(str(done).split())[:300]
             self.watch.disarm()
             self.surface.set_state(SessionState.DONE, self._finished)
             return {"content": [_text("\n".join(lines) + "\nTask finished. Reply with "
@@ -1135,6 +1323,12 @@ class ApiBrain(Brain):
                 await self.connect()
             except Exception as exc:
                 return self._fail(friendly_error(exc), started, 0)
+            self._says_who, self._takes_over = None, ""
+            if self.auto:
+                self._use(self._nearest(pick.for_request(text, self._last)))
+            self._asked_for = pick.named(text) is not None
+            self._turns = self._trouble = self._tier_turns = 0
+            self._refused = None
             self._log_event({"event": "task", "chars": len(text), "model": self._model,
                              "backend": "api", "streamed": self.streamed_execution})
 
@@ -1152,6 +1346,7 @@ class ApiBrain(Brain):
             content: list[dict[str, Any]] = []
             async for msg in self._first_message(text, meta, thumbs):
                 content = list(msg["message"]["content"])
+            self._end_turn("I stopped there.")  # Stop, or an error, came in between
             self._messages.append({"role": "user", "content": content})
 
             turns = 0
@@ -1166,10 +1361,14 @@ class ApiBrain(Brain):
                         ok = False
                         self._keep_steers()
                         break
-                    self._attach_notes()
+                    if self.auto and not turns:
+                        self._say_who("{} starts on this.")
+                    self._before_request()
                     self.prune_images()
                     turn = await self._request_turn()
                     turns += 1
+                    self._turns = turns
+                    self._tier_turns += 1
                     stored = _history_content(turn)
                     if stored:
                         self._messages.append({"role": "assistant", "content": stored})
@@ -1216,6 +1415,7 @@ class ApiBrain(Brain):
                 self.watch.disarm()
                 return self._fail(friendly_error(exc) + ran, started, turns)
             finally:
+                self._last = self._tier
                 self.watch.disarm()
 
             stopped = self.control.stopped and not self._finished

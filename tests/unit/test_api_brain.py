@@ -19,7 +19,7 @@ from tandem import actions as act
 from tandem import api_brain as ab
 from tandem.api_brain import ApiBrain, scan_act_input, to_tool_result
 from tandem.brain import TOOL_NAMES, Brain
-from tandem.config import Config, GuardianConfig
+from tandem.config import MODELS, TIERS, Config, GuardianConfig
 from tandem.contracts import Review, ReviewDecision, Verdict
 from tandem.control import Control
 from tandem.executor import Executor, ExecutorSettings
@@ -239,17 +239,10 @@ def test_image_converted_to_api_shape() -> None:
 
 
 def test_thinking_selection_per_model() -> None:
-    from dataclasses import replace
-    cfg = Config()
-    assert ab.thinking_for("claude-haiku-5-5", cfg) == {"type": "disabled"}
-    assert ab.thinking_for("claude-sonnet-5-5", cfg) == {"type": "between_tools"}
-    assert ab.thinking_for("claude-opus-5-5", replace(cfg, speed="careful")) is None
-    # between_tools / disabled are rejected above effort "high"
-    assert ab.thinking_for("claude-sonnet-5-5", _XhighCfg()) is None  # type: ignore[arg-type]
-
-
-class _XhighCfg:
-    effort = "xhigh"
+    haiku, sonnet, opus = (MODELS[tier][0] for tier in TIERS)
+    assert ab.thinking_for(haiku, "low") == {"type": "disabled"}
+    assert ab.thinking_for(haiku, "xhigh") is None  # "disabled" is rejected above "high"
+    assert ab.thinking_for(sonnet, "low") is ab.thinking_for(opus, "medium") is None
 
 
 # ------------------------------------------------------------------ scanner
@@ -397,7 +390,28 @@ async def test_steer_rides_next_request() -> None:
     await env.brain.run_task("pick")
     blocks = last_user_blocks(env.requests[1])
     assert blocks[0]["type"] == "tool_result"
-    assert blocks[-1]["type"] == "text" and "use the blue one" in blocks[-1]["text"]
+    assert blocks[-1] == {"type": "text", "text": "use the blue one",
+                          "cache_control": {"type": "ephemeral"}}
+
+
+async def test_what_they_say_never_goes_inside_a_tool_result() -> None:
+    """There Claude can take it for text on the screen and ignore it."""
+    env = Env([tool_turn("act", {"frame": 1, "actions": ["wait 0.1"]}),
+               turn(e_text(0, "ok"), stop="end_turn")], streamed=False)
+    env.brain._notes.append("(Note from tandem.)")
+    look = env.brain._look
+
+    async def looking(*a: Any) -> Any:  # they speak while tandem looks at the result
+        if len(env.requests) == 1:
+            assert await env.brain.steer("also  save it")
+        return await look(*a)
+
+    env.brain._look = looking  # type: ignore[method-assign]
+    await env.brain.run_task("pick")
+    result, *rest = last_user_blocks(env.requests[1])
+    assert result["type"] == "tool_result" and "save" not in json.dumps(result)
+    assert [b["text"] for b in rest] == ["also save it"]  # their words, and nothing else
+    assert env.brain._steers == []
 
 
 async def test_follow_up_keeps_conversation_and_new_conversation_resets() -> None:

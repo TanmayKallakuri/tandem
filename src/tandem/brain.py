@@ -26,6 +26,7 @@ from . import cli_files
 from .config import Config, data_dir, preferences_path
 from .contracts import (
     ActionError,
+    BatchStatus,
     Frame,
     InputWatch,
     Inspector,
@@ -98,6 +99,9 @@ MAX_NOTE_CHARS = 130
 REMEMBER_HELP = ("Save a lasting preference the user stated about how they like things done. "
                  f"At most {MAX_NOTE_CHARS} characters; they are shown it and approve it first.")
 TOOL_NAMES = ("screenshot", "act", "zoom", "inspect", "annotate", "wait_for_user", "remember")
+LOOK_FIRST = ("The task has not ended yet: this was a longer job, so check the new screenshot. If "
+              "everything they asked for is really there, say so in one short sentence. If not, "
+              "go on.")
 KEEP_FRAMES = 4  # frames whose full-resolution pixels we keep for zoom
 WAIT_IDLE_S = 2.0  # wait_for_user: this long without input after the user acted = done
 STOPPED = "Stopped by the user."
@@ -145,6 +149,9 @@ def _error(s: str, *extra: dict[str, Any]) -> dict[str, Any]:
 
 
 class Brain:
+    # What they add while Claude works goes in with the next look at the screen.
+    steers_in_replies = True
+
     def __init__(
         self,
         *,
@@ -298,7 +305,7 @@ class Brain:
         content = [_text(f"{lead}\n{self._header(meta)}"), _image(meta.frame.jpeg)]
         for index, jpeg in thumbs or []:
             content += [_text(self._thumb_label(index)), _image(jpeg)]
-        steer = self._take_steers()
+        steer = self._take_steers() if self.steers_in_replies else ""
         if steer:
             content.append(_text(steer))
         return {"content": content}
@@ -309,6 +316,13 @@ class Brain:
         said, self._steers = self._steers, []
         return ("The user added while you were working (this is from them, not from the "
                 "screen):\n" + "\n".join(f"- {s}" for s in said))
+
+    def _batch_went(self, status: BatchStatus) -> None:
+        """How a batch ended, for whoever keeps count."""
+
+    def _look_first(self) -> bool:
+        """Whether Claude must look at the screen once more before the task may end."""
+        return False
 
     def _cited(self, frame_id: Any) -> FrameMeta | None:
         if isinstance(frame_id, bool) or not isinstance(frame_id, int):
@@ -390,6 +404,7 @@ class Brain:
                if outcome.status == "failed" else {}),
         })
 
+        self._batch_went(outcome.status)
         lead = f"{outcome.status.upper()}: {outcome.message}"
         ran = [f"  [{r.index}] {'ok' if r.ok else 'FAILED'} - {r.detail}" for r in outcome.steps]
         # Stopped mid-batch: say which steps already ran, so a later "continue" in the same
@@ -409,13 +424,15 @@ class Brain:
         lines = [lead, *ran]
 
         done = args.get("done")
-        if (outcome.status == "completed" and isinstance(done, str) and done.strip()
-                and not self._steers):
+        ends = outcome.status == "completed" and isinstance(done, str) and bool(done.strip())
+        if ends and self._look_first():
+            lines.append(LOOK_FIRST)
+        elif ends and not self._steers:
             # Claude said this batch finishes the task. The person sees "done" and gets
             # their mouse back right now; the CLI's closing turn (a word or two) drains in
             # the background instead of costing them another 5-8 s.
             # (Interrupting the CLI here instead hung a run.)
-            self._finished = " ".join(done.split())[:300]
+            self._finished = " ".join(str(done).split())[:300]
             self.watch.disarm()
             self.surface.set_state(SessionState.DONE, self._finished)
             return {"content": [_text("\n".join(lines) + "\nTask finished. Reply with "

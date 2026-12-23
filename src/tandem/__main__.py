@@ -34,7 +34,7 @@ def _doctor(with_claude: bool) -> int:
     make_dpi_aware()
     cfg = load()
     print(f"tandem {__version__} · speed {SPEED_NAMES[cfg.speed].lower()} "
-          f"({cfg.model}, effort {cfg.effort})")
+          f"({'starts with ' if cfg.speed == 'auto' else ''}{cfg.model}, effort {cfg.effort})")
     screen = MssScreen(max_edge=cfg.max_image_edge, jpeg_quality=cfg.jpeg_quality)
     mons = screen.monitors()
     line(bool(mons), "monitors",
@@ -244,7 +244,7 @@ def main(argv: list[str] | None = None) -> int:
     sub = ap.add_subparsers(dest="cmd")
     run = sub.add_parser("run", help="do one task now, then exit")
     run.add_argument("task")
-    run.add_argument("--speed", choices=("fastest", "balanced", "careful", "default"),
+    run.add_argument("--speed", choices=("auto", "fastest", "balanced", "careful", "default"),
                      help="how fast Claude works (default is the old name of balanced)")
     run.add_argument("--dry-run", action="store_true",
                      help="show what Claude would do without touching anything")

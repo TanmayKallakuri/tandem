@@ -6,7 +6,8 @@ before it opened and hands focus straight back on submit or dismiss, so Claude s
 the app you were using.
 
 Enter starts, Shift+Enter adds a line, Esc closes, Up on the first line opens your recent
-tasks (Up/Down to choose, Enter to put one in the box). Ctrl+1/2/3 picks the speed.
+tasks (Up/Down to choose, Enter to put one in the box). Ctrl+1/2/3 picks a speed, Ctrl+0
+leaves it to tandem.
 Clicking anywhere else closes it and keeps the draft for next time.
 """
 
@@ -47,6 +48,7 @@ log = logging.getLogger(__name__)
 
 SPEEDS: tuple[tuple[str, str], ...] = tuple(SPEED_NAMES.items())
 PLACEHOLDER = "What should Claude do?"
+HINT_GAP = "   \u00b7   "
 HISTORY_KEEP = 20
 HISTORY_SHOW = 5
 
@@ -117,11 +119,11 @@ class _Editor(QPlainTextEdit):
 
 
 class Composer(QWidget):
-    submitted = Signal(str, str)  # text, speed ("fastest" | "default" | "careful")
+    submitted = Signal(str, str)  # text, speed (one of config.SPEED_NAMES)
     dismissed = Signal()
     geometry_changed = Signal()  # shown, hidden or resized: protected rects need a refresh
 
-    def __init__(self, *, speed: str = "fastest", history: list[str] | None = None,
+    def __init__(self, *, speed: str = "auto", history: list[str] | None = None,
                  history_path: Path | None = None, exclude_from_capture: bool = True) -> None:
         super().__init__(None, Qt.WindowType.FramelessWindowHint
                          | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.Tool
@@ -137,7 +139,7 @@ class Composer(QWidget):
         self.capture_excluded = False
         self._history_path = history_path
         self._history = history if history is not None else history_load(history_path)
-        self._speed = speed if speed in dict(SPEEDS) else "fastest"
+        self._speed = speed if speed in dict(SPEEDS) else "auto"
         self._history_open = False
         self._history_sel = 0
         self._hover_speed: str | None = None
@@ -281,8 +283,8 @@ class Composer(QWidget):
             self._set_history(True)
             return True
         if mods & Qt.KeyboardModifier.ControlModifier and key in (
-                Qt.Key.Key_1, Qt.Key.Key_2, Qt.Key.Key_3):
-            self.set_speed(SPEEDS[int(key) - int(Qt.Key.Key_1)][0])
+                Qt.Key.Key_0, Qt.Key.Key_1, Qt.Key.Key_2, Qt.Key.Key_3):
+            self.set_speed(SPEEDS[int(key) - int(Qt.Key.Key_0)][0])  # Auto comes first
             return True
         return False
 
@@ -593,8 +595,11 @@ class Composer(QWidget):
             bits.append("\u2191 recent")
         if self._history_open:
             bits = ["Enter to use", "Esc to go back"]
-        hint = "   \u00b7   ".join(bits)
         room = rects[0][2].left() - (card.left() + TEXT_X) - 12
+        while len(bits) > 1 and fm.horizontalAdvance(HINT_GAP.join(bits)) > room:
+            # the middle one goes first: how to start and "recent" are what people look for
+            bits.pop(1 if len(bits) > 2 else -1)
+        hint = HINT_GAP.join(bits)
         p.setFont(hint_font)
         p.setPen(pal.text_3)
         p.drawText(QPointF(card.left() + TEXT_X, base_y),

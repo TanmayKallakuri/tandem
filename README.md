@@ -123,17 +123,26 @@ the haiku to Claude.
 ## Speed
 
 Claude starts acting while it's still writing its answer, so a simple task takes a couple
-of seconds. You start with the fastest speed, and after a few commands tandem shows you the
-others:
+of seconds. On **Auto**, where everyone starts, tandem picks the Claude for you by what you say:
 
-| | Model | Use it for |
-|---|---|---|
-| **Fastest** | Claude Haiku | Quick, clear jobs |
-| **Balanced** | Claude Sonnet | Jobs with several steps, or when Fastest gets something wrong |
-| **Careful** | Claude Opus | Unfamiliar apps, multi-step judgement calls |
+- *"Open my downloads folder"* goes to Claude Haiku, the quickest.
+- *"Compare these two offers and fill in the form"* goes to Claude Sonnet.
+- *"Take your time with this one"* or *"use Opus"* goes to Claude Opus, the most careful.
 
-The slower ones also cost more. What you pick in the tray menu under **Speed** stays; what you
-pick in the composer holds until you quit.
+If a job turns out harder than it sounded, a stronger Claude takes over halfway and knows
+everything said so far. *"That's wrong, try again"* brings one in too. Stronger ones take
+longer and cost more.
+
+To always use the same one, pick a speed:
+
+| | Model |
+|---|---|
+| **Fastest** | Claude Haiku |
+| **Balanced** | Claude Sonnet |
+| **Careful** | Claude Opus |
+
+What you pick in the tray menu under **Speed** stays; what you pick in the composer holds until
+you quit.
 
 ## Set up
 
@@ -208,7 +217,7 @@ Try a run that changes nothing first:
 Optional, in `%APPDATA%\tandem\config.toml`. Every line can be left out:
 
 ```toml
-speed = "fastest"            # fastest | balanced | careful
+speed = "auto"               # auto | fastest | balanced | careful
 cursor_speed = "balanced"    # deliberate | balanced | fast
 hotkey = "ctrl+alt+space"
 approvals = "ask"            # "watch" goes ahead without waiting for your approval
@@ -264,7 +273,7 @@ file directly or open it from the tray menu.
   limits, which rise as you use them. If the wait is a minute or less, tandem waits and goes on by
   itself; otherwise it says when to try again. Yours are listed in the Console under [Rate limits](https://platform.claude.com/spending/rate-limits).
 - **It feels slow.** Claude needs a second or two to think before each step. In the tray menu,
-  check that **Speed** is on **Fastest**. Without an NVIDIA GPU, listening adds about two more seconds after
+  check that **Speed** is on **Auto** or **Fastest**. Without an NVIDIA GPU, listening adds about two more seconds after
   you speak; typing your request skips that.
 
 ## Licence

@@ -85,6 +85,8 @@ add `"done": "<one short sentence for them>"` to it. The task ends the moment th
 succeeds, with no extra look and no closing message, which saves them several seconds. \
 If the outcome is uncertain (a page must load, a dialog may appear), finish without \
 `done`, look, then reply in one short sentence: what you did, plus anything to check.
+- Keep going until everything they asked for is done. Stop earlier only when you can't go on \
+without them.
 - If you need something from them (a choice, missing information), ask one \
 clear question and stop; their answer comes as the next message.
 - Use `remember` when they state a lasting preference about how they like things done \
@@ -92,8 +94,38 @@ clear question and stop; their answer comes as the next message.
 """
 
 
-def build_system_prompt(*, monitor_desc: str, preferences: str) -> str:
-    parts = [BASE, f"# This machine\n- Today is {date.today():%A %d %B %Y}.\n- {monitor_desc}\n"]
+LOOKS_AGAIN = """\
+After a longer or harder job tandem shows you the screen once more even with `done`: check it \
+before you say it is finished.
+"""
+
+# All of them get the same words: a conversation can move from one to another, and what comes
+# first in it has to stay the same.
+HAND_OVER = """\
+# Handing over
+Claude Haiku is the quickest, Claude Sonnet is stronger and Claude Opus the strongest. tandem \
+chooses who starts on a request by its words alone, before anyone has seen the screen, and says \
+who it is. `hand_over` gives the job to the next stronger one, which goes on from here and knows \
+everything said and done so far.
+- If Claude Haiku starts: hand over at once, before your first step, when the job needs more \
+than quick hands: several apps or pages to bring together, something to work out, compare or \
+decide, long or careful writing, a form with many fields, an app you don't know your way around.
+- If Claude Sonnet starts, it was chosen for just such a job: do it yourself.
+- Any of you: hand over when two tries at the same thing haven't worked and you don't know a \
+better way.
+- Don't for anything you can do in a few clear steps, however long the request sounds: the \
+stronger one is slower and costs them more.
+"""
+
+
+def build_system_prompt(*, monitor_desc: str, preferences: str, hand_over: bool = False,
+                        looks_again: bool = False) -> str:
+    parts = [BASE]
+    if looks_again:
+        parts.append(LOOKS_AGAIN)
+    if hand_over:
+        parts.append(HAND_OVER)
+    parts.append(f"# This machine\n- Today is {date.today():%A %d %B %Y}.\n- {monitor_desc}\n")
     prefs = preferences.strip()
     if prefs:
         parts.append(

@@ -1,4 +1,4 @@
-"""A small window that says which speeds there are. It comes up once, after someone's first
+"""A small window that says how Claude picks its speed. It comes up once, after someone's first
 few commands, in the corner where the tray is, and never takes the keyboard."""
 
 from __future__ import annotations
@@ -22,10 +22,10 @@ from tandem.ui.setup_window import Text
 WIDTH, PAD, GAP = 420, 22, 16
 INNER = WIDTH - 2 * PAD
 SPEEDS = {
-    "fastest": "Claude Haiku. Quick, clear jobs, like opening things and typing.",
-    "default": "Claude Sonnet. Jobs with several steps. Slower, and costs more.",
-    "careful": "Claude Opus. Apps it doesn’t know and tricky decisions. The slowest, and "
-               "costs the most.",
+    "auto": "Claude Haiku does the quick jobs. Harder ones go to Sonnet or Opus.",
+    "fastest": "Always Claude Haiku. Good for quick, clear jobs.",
+    "default": "Always Claude Sonnet. Slower, and costs more.",
+    "careful": "Always Claude Opus. The slowest, and costs the most.",
 }
 
 
@@ -43,10 +43,11 @@ class SpeedCard(QWidget):
         col = QVBoxLayout(self)
         col.setContentsMargins(PAD, 14, PAD, 18)
         col.setSpacing(0)
-        col.addWidget(Text("Claude has three speeds", 19, bold=True, display=True, width=INNER))
+        col.addWidget(Text("Claude picks its own speed", 19, bold=True, display=True, width=INNER))
         col.addSpacing(6)
-        col.addWidget(Text(f"You’re using {SPEED_NAMES[speed]}. If Claude gets a harder job "
-                           "wrong, try a slower one.", 14, role="text_2", width=INNER))
+        col.addWidget(Text("On Auto, tandem goes by what you ask. Harder jobs get a stronger "
+                           "Claude, which takes longer and costs more.", 14, role="text_2",
+                           width=INNER))
         col.addSpacing(14)
         self.group = QButtonGroup(self)
         self.choices: dict[str, Choice] = {}
