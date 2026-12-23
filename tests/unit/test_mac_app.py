@@ -344,7 +344,7 @@ def driven(mac, monkeypatch):
     did: list[str] = []
     app.task = SimpleNamespace(done=lambda: False)
     app.watchdog = SimpleNamespace(arm=lambda: did.append("arm"), disarm=lambda: did.append("off"))
-    app.real_driver = SimpleNamespace(release_all=lambda: did.append("release"))
+    app.real_driver = SimpleNamespace(taken_over=lambda: did.append("release"))
     app.qt_reviewer = SimpleNamespace(drop_countdown=lambda: None)
     state = SimpleNamespace(app=app, did=did, asking=False)
     monkeypatch.setattr(app_mod, "integrity",
@@ -393,3 +393,36 @@ async def test_a_key_macos_asks_about_is_used_once_they_said_yes(mac, monkeypatc
     calls[0]()
     await asyncio.sleep(0.02)
     assert applied == [{}]
+
+
+async def test_a_yes_to_the_key_while_setup_is_open_counts_when_it_closes(mac, monkeypatch):
+    app = make_app()
+    applied = []
+
+    async def apply(changes):
+        applied.append(changes)
+
+    monkeypatch.setattr(app, "_apply", apply)
+    monkeypatch.setattr(app, "_go_live", lambda: setattr(app, "_live", True))
+    app.loop, app._key, app._live, app._applying = asyncio.get_running_loop(), None, False, None
+    app._key_answered()
+    await asyncio.sleep(0.02)
+    assert applied == []
+    await app._after_setup({})
+    await asyncio.sleep(0.02)
+    assert applied == [{}] and not app._key_due
+
+
+def test_a_mac_without_the_permission_yet_is_no_error(mac, monkeypatch, caplog):
+    app = make_app()
+
+    def start():
+        raise OSError("Accessibility is off")
+
+    app.watchdog = SimpleNamespace(start=start)
+    app.qt_surface = SimpleNamespace(capture_excluded=True)
+    app.loop = SimpleNamespace(call_later=lambda *a: None)
+    with caplog.at_level("INFO"):
+        app.start(wait_for_setup=True)
+    assert not app.hooks_ok and [r.levelname for r in caplog.records] == ["INFO"]
+    assert "Traceback" not in caplog.text

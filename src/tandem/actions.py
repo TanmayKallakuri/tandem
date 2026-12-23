@@ -8,6 +8,7 @@ one call, so a single look at the screen can be worth several steps.
 from __future__ import annotations
 
 import math
+import re
 from typing import Any, cast
 
 from .contracts import CLICK_NAMES, Action, ActionError, ActionName, Point, ScrollDirection
@@ -16,6 +17,10 @@ from .names import pick
 MAX_STEPS = 25
 MAX_TYPE_CHARS = 5000
 MAX_WAIT_S = 30.0
+_LINE_BREAK = re.compile("\r\n|[\r\x85\u2028\u2029]")
+# Characters that are really keys: Ctrl+C is \x03, which a Mac app also takes for Enter, and Ctrl+O
+# (\x0f) runs the line in a terminal. From U+F700 on, a Mac has the arrow and function keys.
+_KEY_IN_DISGUISE = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\uf700-\uf74f]")
 MODIFIER_NAMES = frozenset(
     {"shift", "ctrl", "control", "alt", "option", "super", "win", "cmd", "meta", "command"}
 )
@@ -99,7 +104,6 @@ def _compact_to_dict(index: int, step: str) -> dict[str, Any]:
     drag X1,Y1 X2,Y2 [mods] | scroll up|down|left|right [N] [at X,Y] | type TEXT (literal) |
     key COMBO [xN] | hold COMBO SECONDS | wait SECONDS | down | up
     """
-    import re
 
     s = step.strip()
     verb, _, rest = s.partition(" ")
@@ -217,7 +221,10 @@ def parse_action(index: int, raw: Any) -> Action:
             raise ActionError(index, f"type text is limited to {MAX_TYPE_CHARS} characters")
         # One spelling of a line break: a pasted lone CR is an Enter to a terminal, and the
         # Guardian must see it as one.
-        kw["text"] = text.replace("\r\n", "\n").replace("\r", "\n")
+        text = _LINE_BREAK.sub("\n", text)
+        if _KEY_IN_DISGUISE.search(text):
+            raise ActionError(index, "type is for text; press keys with a key step")
+        kw["text"] = text
     elif name in ("key", "hold_key"):
         text = raw.get("text")
         if not isinstance(text, str) or not text.strip():

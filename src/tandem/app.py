@@ -250,6 +250,7 @@ class App:
         self.speed_card: SpeedCard | None = None
         self._applying: asyncio.Task[str] | None = None  # settings being saved and switched to
         self._settling: asyncio.Task[None] | None = None  # what setup left when it closed
+        self._key_due = False  # macOS' question about the key was answered while Setup was open
         self.tray_server: TrayServer | None = None  # only the tandem in the tray has one
         self.fast_lane: FastLane | None = (
             FastLane(self.real_driver, self.inspector, self.guardian,
@@ -312,12 +313,14 @@ class App:
         whether to listen, so don't connect or open the microphone until it is answered."""
         try:
             self.watchdog.start()
-        except OSError:
+        except OSError as exc:
             # Without the hooks tandem can't notice you taking over; Stop still works.
-            log.exception("input hooks unavailable")
             self.hooks_ok = False
             if MAC:  # Accessibility isn't allowed yet: start them once it is
+                log.info("input hooks wait for a permission: %s", exc)
                 self.loop.call_later(PERMISSION_POLL_S, self._wait_for_hooks)
+            else:
+                log.exception("input hooks unavailable")
         if not self.qt_surface.capture_excluded:
             log.warning("overlay is visible to screen capture; Claude may see its own marks")
         if not wait_for_setup:
@@ -438,7 +441,8 @@ class App:
                                    "Mac's password and choose Always Allow.")
 
     def _key_answered(self) -> None:
-        if self._live and not self._closing:  # otherwise Setup looks for it when it is finished
+        self._key_due = not self._live  # Setup is open, and may be about to change all this
+        if self._live and self._key is None and not self._closing:
             self.loop.create_task(self._apply({}))
 
     async def shutdown(self) -> None:
@@ -523,6 +527,8 @@ class App:
         if problem:
             self._notify("tandem", problem)
         self._go_live()
+        if self._key_due:
+            self._key_answered()
 
     def on_second_start(self, request: str) -> None:
         """Somebody started tandem while this one was already in the tray."""
@@ -1006,7 +1012,7 @@ class App:
             return
         if self.control.takeover(how):
             if MAC:  # a repeated key goes on until it is told to stop
-                self.real_driver.release_all()
+                self.real_driver.taken_over()
             self.event_log({"event": "takeover", "how": how})
             self.watchdog.disarm()
             self.qt_reviewer.drop_countdown()

@@ -37,9 +37,6 @@ MOST_BYTES = 600_000_000  # of the app; the image may have half of that
 START_S, QUIT_S = 60, 30
 BAD_LINE = re.compile(r"^Traceback|uncaught error|\bCRITICAL\b|Fatal Python error|ImportError"
                       r"|ModuleNotFoundError|\bunresponsive\b", re.MULTILINE)
-# On a Mac where nobody has allowed Accessibility yet: tandem logs it and waits.
-NOT_ALLOWED_YET = re.compile(r"^Traceback.*\n(  .*\n)+OSError: .*Accessibility is off$",
-                             re.MULTILINE)
 DRAW_AN_ICON = ("from AppKit import NSWorkspace; NSWorkspace.sharedWorkspace()"
                 ".iconForFile_('/System/Applications/TextEdit.app').TIFFRepresentation()")
 failed: list[str] = []
@@ -222,7 +219,6 @@ def start_and_quit(app: Path, program: Path) -> None:
     for file in before:
         text = new(file)
         (OUT / file.name).write_text(text, "utf-8")
-        text = NOT_ALLOWED_YET.sub("", text)
         found = re.search(r"\S", text) if file.name == "startup.log" else BAD_LINE.search(text)
         check(found is None, f"nothing bad in {file.name}",
               last(text[found.start():][:3000], 30) if found else "")

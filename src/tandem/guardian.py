@@ -229,6 +229,7 @@ _FINDER_OPENS = (frozenset({"super", "o"}), frozenset({"super", "down"}))
 _ROWS = frozenset({"listitem", "treeitem", "dataitem", "text", "image", "edit"})
 # With the focus on one of these Space presses it. Return needn't.
 _TAKES_SPACE = _BUTTONS | {"checkbox", "radiobutton"}
+_STRICTER = (Verdict.ALLOW, Verdict.REVIEW, Verdict.APPROVE, Verdict.HANDOFF, Verdict.BLOCK)
 _SCRIPT_APPS = frozenset({"script editor", "script debugger", "automator", "shortcuts",
                           "keyboard maestro"})
 # macOS asks there whether an app may be opened, or may see or control something.
@@ -676,6 +677,19 @@ class Guardian:
     # ------------------------------------------------------------------ the gate
 
     def review_step(
+        self, action: Action, target: TargetInfo | None, foreground: TargetInfo
+    ) -> Review:
+        found = self._review(action, target, foreground)
+        if (action.name == "type" and " " in (action.text or "") and target is not None
+                and _kind(target) not in _BOXES):
+            # Anywhere but in a text box, a typed space does what the key does: it presses what has
+            # the focus, and pages make buttons out of all kinds of things.
+            space = dataclasses.replace(action, name="key", text="space")
+            found = max(found, self._review(space, target, foreground),
+                        key=lambda r: _STRICTER.index(r.verdict))
+        return found
+
+    def _review(
         self, action: Action, target: TargetInfo | None, foreground: TargetInfo
     ) -> Review:
         name = action.name

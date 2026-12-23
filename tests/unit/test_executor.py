@@ -6,6 +6,7 @@ import time
 
 import pytest
 
+from tandem import executor as executor_mod
 from tandem.config import GuardianConfig
 from tandem.contracts import (
     Action,
@@ -1271,3 +1272,70 @@ async def test_changing_the_setting_while_a_card_is_up_does_not_spoil_the_step(b
     rig.reviewer.on_ask = lambda: setattr(
         rig.ex, "settings", ExecutorSettings(move_s=0, approvals=after))
     assert (await rig.run([click()])).status == "completed"
+
+
+# ------------------------------------------------------------------ a tab in typed text
+
+
+async def test_each_part_around_a_tab_is_judged_where_it_lands(rig):
+    judged = []
+    look = rig.guardian.review_step
+    rig.guardian.review_step = lambda step, *at: judged.append((step.name, step.text)) or look(
+        step, *at)
+    out = await rig.run([A("type", text="hi\t\tyou\n"), A("key", text="F5")])
+    assert out.status == "completed" and [s.index for s in out.steps] == [0, 1]
+    assert out.steps[0].detail.startswith("typed 6 characters")
+    assert judged == [("type", "hi"), ("key", "Tab"), ("type", "you\n"), ("key", "F5")]
+    assert [(name, args[0]) for name, args, _ in rig.driver.calls] == [
+        ("type_text", "hi"), ("key", "Tab"), ("type_text", "you\n"), ("key", "F5")]
+
+
+async def test_a_part_that_is_declined_ends_the_batch_there():
+    ok = Review(Verdict.ALLOW)
+    rig = Rig(ok, ok, Review(Verdict.BLOCK, "no"))
+    out = await rig.run([A("type", text="hi\t\n"), A("key", text="F5")])
+    assert out.status == "blocked" and [args[0] for _, args, _ in rig.driver.calls] == ["hi", "Tab"]
+
+
+async def test_nothing_more_is_typed_after_a_takeover_between_the_parts(rig):
+    press = rig.driver.key
+
+    def key(combo, **kw):
+        press(combo, **kw)
+        rig.control.takeover("mouse")
+
+    rig.driver.key = key
+    out = await rig.run([A("type", text="hi\tyou")])
+    assert out.status == "interrupted"
+    assert not [c for c in rig.driver.calls if c[0] == "type_text" and c[1] == ("you",)]
+
+
+@pytest.mark.parametrize("text", ["hi\t", "\t", "a\n", "name\tstreet\tcity"])  # the last: pasted
+async def test_other_text_stays_one_step(rig, text):
+    await rig.run([A("type", text=text)])
+    assert [(name, args) for name, args, _ in rig.driver.calls] == [("type_text", (text,))]
+
+
+async def test_long_text_that_cannot_be_pasted_is_taken_apart_too(rig):
+    rig.driver.paste_ok = False
+    await rig.run([A("type", text="a long name\tand a street")])
+    assert [args[0] for _, args, _ in rig.driver.calls] == ["a long name", "Tab", "and a street"]
+
+
+async def test_what_follows_a_tab_is_judged_once_the_focus_has_moved(rig, monkeypatch):
+    monkeypatch.setattr(executor_mod, "FOCUS_S", 0.08)
+    pressed, judged = [], []
+    press, look = rig.driver.key, rig.guardian.review_step
+    rig.driver.key = lambda *a, **kw: (press(*a, **kw), pressed.append(time.monotonic()))[0]
+    rig.guardian.review_step = lambda step, *at: judged.append(time.monotonic()) or look(step, *at)
+    await rig.run([A("key", text="shift+Tab"), A("key", text="Return")])
+    assert judged[1] - pressed[0] >= 0.07
+    typed_at = time.monotonic()
+    await rig.run([A("type", text="hi\t"), A("key", text="Return")])
+    assert judged[3] - typed_at >= 0.07
+
+
+async def test_the_card_shows_all_of_the_text():
+    rig = Rig(Review(Verdict.REVIEW, "look"))
+    await rig.run([A("type", text="hi\tyou")])
+    assert "you" in rig.reviewer.calls[0][1]

@@ -7,6 +7,7 @@ block and are meant for a worker thread; ``release_all`` is safe from any thread
 from __future__ import annotations
 
 import ctypes
+import re
 import threading
 import time
 from ctypes import wintypes
@@ -503,6 +504,9 @@ class WinInputDriver:
                     self.key("Return", repeat=enters)
                     return f"pasted {len(body)} characters, then pressed Enter"
                 return f"pasted {n} characters"
+            if re.search(r"\t[^\t]", text):
+                raise RuntimeError("the clipboard is in use, and typed, a tab would move on to "
+                                   "another field: type each field in a step of its own")
         batch: list[INPUT] = []
         chars_in_batch = 0
 
@@ -565,6 +569,9 @@ class WinInputDriver:
         if not _user32.GetCursorPos(ctypes.byref(pt)):
             raise ctypes.WinError(ctypes.get_last_error())
         return (pt.x, pt.y)
+
+    def taken_over(self) -> None:
+        """The person took over. Nothing to do here; see the Mac one."""
 
     def release_all(self) -> None:
         with self._lock:

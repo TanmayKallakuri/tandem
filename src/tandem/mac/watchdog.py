@@ -539,9 +539,10 @@ class InputWatchdog(InputWatch):
         if not active or not armed:
             self._keys_held = {}
             return
-        since = now if hidden else math.inf  # one the tap told us about stays known until it is up
+        # One the tap told us about stays known until it is up, also if a look came before the tap:
+        # Claude may be holding it.
         self._keys_held = {
-            code: self._keys_held.get(code, since) for code in _TYPING_KEYS
+            code: self._keys_held.get(code, now) if hidden else math.inf for code in _TYPING_KEYS
             if Quartz.CGEventSourceKeyState(Quartz.kCGEventSourceStateHIDSystemState, code)}
         held = [code for code, since in self._keys_held.items() if now - since >= _HELD_S]
         if held:

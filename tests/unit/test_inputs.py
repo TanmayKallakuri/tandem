@@ -194,6 +194,16 @@ def test_type_text_paste_path_describes_itself(monkeypatch):
     assert pressed == ["ctrl+v"]
 
 
+@pytest.mark.parametrize("text", ["Full name here\t\n", "\tDelete the account", "one field\ttwo"])
+def test_a_tab_is_never_typed_unjudged(monkeypatch, text):
+    from tandem.win import clipboard
+
+    monkeypatch.setattr(clipboard, "paste_text", lambda *a, **kw: False)
+    monkeypatch.setattr(inputs, "_send", lambda events: pytest.fail("typed it"))
+    with pytest.raises(RuntimeError, match="a step of its own"):
+        inputs.WinInputDriver().type_text(text)
+
+
 def test_type_text_paste_rechecks_cancel_before_ctrl_v(monkeypatch):
     pressed: list[str] = []
     d = _paste_driver(monkeypatch, pressed)

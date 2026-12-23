@@ -55,6 +55,19 @@ def test_the_windows_lock_still_covers_what_windows_needs(packaging: Any) -> Non
         check_locked(other, *LOCKS)
 
 
+def test_the_mac_lock_has_a_checksum_for_everything_on_the_list(packaging: Any) -> None:
+    contents = packaging("app_contents")
+    lock = (MAC / "lock.txt").read_text("ascii")
+    joined = lock.replace("\\\n", " ")
+    lines = [line for line in joined.splitlines() if not line.startswith("#")]
+    assert all(re.search(r" --hash=sha256:[0-9a-f]{64}( |$)", line) for line in lines)
+    bare = "\n".join(line.partition("--hash")[0] for line in lines)
+    for machine in ("arm64", "x86_64"):
+        assert contents.pinned(bare, machine) == contents.pinned(REQUIREMENTS, machine)
+    workflow = (REPO / ".github" / "workflows" / "mac.yml").read_text("utf-8")
+    assert "--require-hashes --only-binary :all: -r packaging/mac/lock.txt" in workflow
+
+
 def test_the_mac_list_covers_what_a_mac_needs(packaging: Any) -> None:
     build = packaging("build_app")
     for machine in ("arm64", "x86_64"):
@@ -386,15 +399,10 @@ def test_the_check_never_waits_for_ever(packaging: Any) -> None:
     assert code == -1 and "no end after 3 s" in said
 
 
-def test_the_check_knows_a_missing_permission_from_a_fault(packaging: Any) -> None:
+def test_the_check_sees_a_fault_in_the_log(packaging: Any) -> None:
     check = packaging("check_app")
-    trace = 'Traceback (most recent call last):\n  File "tandem/app.py", line 314, in start\n'
-    waits = f"ERROR tandem.app: input hooks unavailable\n{trace}OSError: macOS doesn't let " \
-            "tandem see the mouse and keyboard: Accessibility is off\n"
-    assert not check.BAD_LINE.search(check.NOT_ALLOWED_YET.sub("", waits))
-    for fault in (f"{trace}ValueError: x\n", f"{waits}{trace}OSError: x\n",
-                  f"{trace}OSError: x\n{waits}"):
-        assert check.BAD_LINE.search(check.NOT_ALLOWED_YET.sub("", fault)), fault
+    assert check.BAD_LINE.search('Traceback (most recent call last):\n  File "a.py"\nOSError\n')
+    assert not check.BAD_LINE.search("INFO tandem.app: input hooks wait for a permission: x\n")
 
 
 def test_the_check_finds_the_process(packaging: Any, monkeypatch: pytest.MonkeyPatch) -> None:

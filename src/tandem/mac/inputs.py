@@ -10,6 +10,7 @@ security prompt is up, it just drops them. So that is checked before anything is
 from __future__ import annotations
 
 import math
+import re
 import threading
 import time
 import unicodedata
@@ -144,6 +145,7 @@ class MacInputDriver:
         self._held_keys: set[int] = set()
         self._held_buttons: set[str] = set()
         self._let_go = 0  # how often release_all ran
+        self._dragging = False
         self._source = Quartz.CGEventSourceCreate(Quartz.kCGEventSourceStateHIDSystemState)
         if self._source is not None:
             _let_people_in(self._source)
@@ -329,6 +331,7 @@ class MacInputDriver:
         at = self._go(start)
         end = nearest_on(end, _screens())
         mods = self._press(held)
+        self._dragging = True
         try:
             try:
                 self._button_down("left", at)
@@ -340,6 +343,7 @@ class MacInputDriver:
             finally:
                 self._button_up("left", at)
         finally:
+            self._dragging = False
             self._release_codes(mods)
 
     def scroll(self, p: Point | None, *, direction: ScrollDirection, amount: int,
@@ -380,6 +384,9 @@ class MacInputDriver:
             pasted = self._paste(body, text[len(body):].count("\n"), go_on)
             if pasted:
                 return pasted
+            if re.search(r"\t[^\t]", text):
+                raise RuntimeError("the clipboard is in use, and typed, a tab would move on to "
+                                   "another field: type each field in a step of its own")
         checked = time.monotonic()
         for i, char in enumerate(characters(text.replace("\r", ""))):
             if i and i % _TYPE_BATCH == 0:
@@ -472,6 +479,16 @@ class MacInputDriver:
     def cursor_position(self) -> Point:
         at = Quartz.CGEventGetLocation(_made(Quartz.CGEventCreate(None)))
         return (math.floor(at.x), math.floor(at.y))
+
+    def taken_over(self) -> None:
+        """The person took over: let go, and don't press a repeated key again. A drag under way
+        still ends where it was going; let go of here, a file would drop on whatever the pointer
+        happens to be over."""
+        if self._dragging:
+            with self._lock:
+                self._let_go += 1
+        else:
+            self.release_all()
 
     def release_all(self) -> None:
         """Let go of everything. A key that is being repeated isn't pressed again."""

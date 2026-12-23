@@ -20,6 +20,7 @@ import asyncio
 import logging
 import math
 import os
+import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -52,7 +53,7 @@ from .contracts import (
 from .control import Control
 from .dryrun import DryRunDriver
 from .guardian import Guardian, needs_focus
-from .host import integrity
+from .host import PASTE_MIN_CHARS, integrity
 from .names import MAC, SYSTEM, pick
 
 log = logging.getLogger(__name__)
@@ -119,6 +120,21 @@ class ExecutorSettings:
     wait_quiet_s: float = 0.3
 
 
+FOCUS_S = 0.05  # an app takes a moment to move the focus after Tab
+
+
+def parts_of(step: Action, *, paste_ok: bool = True) -> list[Action]:
+    """A tab in text that is typed, not pasted, is the Tab key: what follows lands in another
+    field or on a button, so each part is a step that is judged where it lands."""
+    text = step.text or ""
+    if (step.name != "type" or not re.search(r"\t[^\t]", text)
+            or (paste_ok and len(text) >= PASTE_MIN_CHARS)):
+        return [step]
+    parts = [Action("key", text="Tab", repeat=len(run)) if run[0] == "\t"
+             else Action("type", text=run) for run in re.findall(r"\t+|[^\t]+", text)]
+    return [replace(parts[0], review=step.review), *parts[1:]]
+
+
 def _inside(p: Point, r: Rect) -> bool:
     return r[0] <= p[0] < r[2] and r[1] <= p[1] < r[3]
 
@@ -166,6 +182,7 @@ class Executor:
         self.secure_timeout_s = secure_timeout_s
         self.screen = screen
         self.wait_poll_s = wait_poll_s
+        self._tabbed = 0.0  # when a Tab was last pressed
         if probe is None and screen is not None and hasattr(screen, "signature_now"):
             probe = screen.signature_now  # cheap: no JPEG, no full-res copy, no frame id
         if probe is None and screen is not None:
@@ -252,7 +269,27 @@ class Executor:
         """None = step done, carry on; _HALTED = the user took over mid-step; else the end.
         ``cut_off``: the batch this step came from has been withdrawn, so don't start it.
         ``wait_over``: polled during a wait step; true once waiting longer serves nothing."""
-        desc = step.describe()
+        parts = parts_of(step, paste_ok=getattr(self.driver, "paste_ok", True))
+        if len(parts) == 1:
+            return await self._run_part(frame, i, step, done, cut_off, wait_over)
+        before, epoch = len(done), self.control.epoch
+        for part in parts:
+            if self.control.halt.is_set() or self.control.epoch != epoch:
+                done.append(StepResult(i, part, False, "not run: the user took control"))
+                return _HALTED
+            outcome = await self._run_part(frame, i, part, done, cut_off, wait_over, whole=step)
+            if outcome is not None:
+                return outcome
+        typed = len((step.text or "").replace("\t", ""))
+        done[before:] = [StepResult(i, step, True, f"typed {typed} characters, pressing Tab where "
+                                                   "the text has one")]
+        return None
+
+    async def _run_part(
+        self, frame: Frame, i: int, step: Action, done: list[StepResult],
+        cut_off: Callable[[], bool], wait_over: Callable[[], bool], *, whole: Action | None = None,
+    ) -> BatchOutcome | None:
+        desc = (whole or step).describe()  # a card shows all of the text they are asked about
         if step.name != "wait" and self.secure_desktop():
             wait_out = await self._wait_secure_desktop()
             if wait_out is not _HALTED:
@@ -282,6 +319,10 @@ class Executor:
             self.surface.cursor_to(lead, duration_s=glide_s)
             glide_from = time.monotonic()
 
+        if act.uses_keyboard_focus(step):
+            left = self._tabbed + FOCUS_S - time.monotonic()
+            if left > 0:  # or the step would be judged by the control that had the focus before
+                await asyncio.sleep(left)
         in_front, target, foreground = await self._judged(step, screen_pt)
         judged = self.guardian.review_step(step, target, foreground)
         review = self._eased(judged)
@@ -334,6 +375,8 @@ class Executor:
             self.surface.pulse(((x0 + x1) // 2, (y0 + y1) // 2), "type")
         try:
             detail = await asyncio.to_thread(self._perform, step, screen_pt, start_pt, wait_over)
+            if ("\t" if step.name == "type" else "tab") in (step.text or "").lower():
+                self._tabbed = time.monotonic()
         except InputCancelled:
             self._release()
             done.append(StepResult(i, step, False, "cut short: the user took control"))

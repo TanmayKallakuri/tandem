@@ -34,7 +34,7 @@ jobs:
       - name: Lay the changes over it
         run: python packaging/mac/lay_over.py
       - name: Install what tandem needs
-        run: python -m pip install --quiet --disable-pip-version-check -r packaging/mac/requirements.txt
+        run: python -m pip install --quiet --disable-pip-version-check --require-hashes --only-binary :all: -r packaging/mac/lock.txt
       - name: Run
         env:
           COMMAND: ${{ inputs.run }}

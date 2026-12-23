@@ -65,6 +65,7 @@ def make_app(*, running=False) -> App:
     app._closing = False
     app.setup, app._retired, app._live = None, set(), True
     app._applying = app._settling = app.tray_server = None
+    app._key_due = False
     app.speed_tip, app.speed_card = SpeedTip(), None
     app.on_task_done = None
     app.hooks_ok = True

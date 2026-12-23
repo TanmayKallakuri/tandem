@@ -727,3 +727,16 @@ def test_hidden_typing_is_noticed_by_the_thread(watch, mac, heard):
     time.sleep(0.05)
     mac.keys_down, mac.key_presses = {KEY_A}, mac.key_presses + 1
     assert until(lambda: heard.events == ["key"])
+
+
+def test_a_key_seen_just_before_the_tap_reports_it_is_not_the_person(watch, looks, mac, heard,
+                                                                      monkeypatch, module):
+    """Claude holds a key: one look can come between the key and the tap."""
+    watch.arm()
+    looks.look(50)
+    mac.keys_down = {KEY_A}
+    looks.look()
+    monkeypatch.setattr(module.time, "monotonic", lambda: looks.now + 0.005)
+    watch._on_event(None, 10, event("KeyDown", key=KEY_A, mine=True), None)
+    looks.look(100)
+    assert heard.events == []

@@ -1,6 +1,6 @@
 """Build dist/tandem-<version>-macos-<processor>.dmg, on a Mac, from the repository's top folder:
 
-    python -m pip install -r packaging/mac/requirements.txt
+    python -m pip install --require-hashes --only-binary :all: -r packaging/mac/lock.txt
     python packaging/mac/build_app.py
 
 The app brings its own Python and every package, so people need nothing else. It is for the kind
@@ -129,7 +129,7 @@ def check_installed(pins: dict[str, str]) -> None:
         if here != version:
             wrong.append(f"{name}: {here} instead of {version}")
     if wrong:
-        raise SystemExit("\n  ".join(["Install packaging/mac/requirements.txt first:", *wrong]))
+        raise SystemExit("\n  ".join(["Install packaging/mac/lock.txt first:", *wrong]))
 
 
 def built_from() -> str:

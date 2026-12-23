@@ -12,8 +12,8 @@ if sys.platform == "darwin":
     from .mac import autostart, clipboard, credentials, integrity, native, windows
     from .mac.credentials import load_api_key
     from .mac.cursor import SystemCursorHider, reset_system_cursors
+    from .mac.inputs import PASTE_MIN_CHARS, parse_combo
     from .mac.inputs import MacInputDriver as RealInputDriver
-    from .mac.inputs import parse_combo
     from .mac.inspect import AxInspector as ScreenInspector
     from .mac.native import prepare_process
     from .mac.screen import MacScreen as Screen
@@ -28,8 +28,8 @@ if sys.platform == "darwin":
     from .mac.watchdog import InputWatchdog, hotkey_free
 else:
     from .capture import MssScreen as Screen
+    from .inputs import PASTE_MIN_CHARS, parse_combo
     from .inputs import WinInputDriver as RealInputDriver
-    from .inputs import parse_combo
     from .inspect import UiaInspector as ScreenInspector
     from .ui import native
     from .watchdog import InputWatchdog, hotkey_free
@@ -48,6 +48,7 @@ else:
 
 __all__ = [
     "HELLO",
+    "PASTE_MIN_CHARS",
     "QUIT",
     "SETUP",
     "InputWatchdog",

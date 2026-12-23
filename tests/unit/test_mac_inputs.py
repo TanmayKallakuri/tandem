@@ -476,6 +476,30 @@ def test_release_all_ends_a_repeat(mac, monkeypatch, combo):
     assert len(mac.keystrokes()) == 5
 
 
+def test_taking_over_ends_a_repeat(mac, monkeypatch):
+    monkeypatch.setattr(mac.inputs.time, "sleep", lambda _s: (
+        mac.driver.taken_over() if len(mac.keystrokes()) == 3 else None))
+    with pytest.raises(mac.inputs.InputCancelled, match="3 of 100"):
+        mac.driver.key("BackSpace", repeat=100)
+
+
+def test_taking_over_in_a_drag_doesnt_drop_the_file_half_way(mac, monkeypatch):
+    moves = []
+
+    def sleep(_s: float) -> None:
+        moves.append(1)
+        if len(moves) == 6:
+            mac.driver.taken_over()
+
+    monkeypatch.setattr(mac.inputs.time, "sleep", sleep)
+    mac.driver.drag((100, 100), (400, 200), modifiers=None, duration_s=0.05)
+    ups = [e for e in mac.events if e.kind == 2]
+    assert [e.at for e in ups] == [(400, 200)]
+    mac.driver.button(down=True)
+    mac.driver.taken_over()  # no drag under way: nothing stays down
+    assert mac.driver.held == (frozenset(), frozenset())
+
+
 def test_a_single_character_is_written_as_it_is(mac):
     mac.driver.key("G", repeat=2)
     mac.driver.key("?", repeat=1)
@@ -597,6 +621,14 @@ def test_types_when_the_clipboard_cannot_be_borrowed(mac):
     mac.paste_works = True
     mac.driver.paste_ok = False
     assert mac.driver.type_text(text) == "typed 14 characters" and mac.pasted == []
+
+
+@pytest.mark.parametrize("text", ["Full name here\t\n", "\tDelete the account", "one field\ttwo"])
+def test_a_tab_is_never_typed_unjudged(mac, text):
+    mac.paste_works = False
+    with pytest.raises(RuntimeError, match="a step of its own"):
+        mac.driver.type_text(text)
+    assert mac.keystrokes() == []
 
 
 def test_return_does_not_land_in_another_window(mac):

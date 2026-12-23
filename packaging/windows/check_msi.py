@@ -81,7 +81,8 @@ def load() -> None:
             names.add(entry.name.split(".")[0])
     import tandem
 
-    names |= {m.name for m in pkgutil.walk_packages(tandem.__path__, "tandem.")}
+    names |= {m.name for m in pkgutil.walk_packages(tandem.__path__, "tandem.")
+              if not m.name.startswith("tandem.mac.")}  # those need Apple's frameworks
     names |= {"PySide6.QtCore", "PySide6.QtGui", "PySide6.QtWidgets", "shiboken6.Shiboken"}
     for name in sorted(names):
         importlib.import_module(name)

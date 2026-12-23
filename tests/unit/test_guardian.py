@@ -1187,3 +1187,18 @@ def test_titles_can_be_left_empty_in_the_settings():
     bare = Guardian(GuardianConfig(mail_titles=(), messaging_titles=("",)), own_pid=OWN)
     assert not bare.is_mail(GMAIL) and not bare.is_messaging(GMAIL)
     assert bare.review_step(click(), btn("Send", proc="chrome.exe"), GMAIL).verdict is V.APPROVE
+
+
+@pytest.mark.parametrize("kind", ["Button", "MenuItem", "Group", "Custom", "ListItem", "TabItem",
+                                  "Hyperlink", "Text", "Image"])
+@pytest.mark.parametrize("text", [" ", "yes please"])
+def test_a_typed_space_presses_the_button_with_the_focus(text: str, kind: str) -> None:
+    page = TargetInfo(name="Checkout", control_type="WindowControl", process_name="chrome.exe",
+                      process_id=100, window_title="Checkout")
+    button = TargetInfo(name="Place order", control_type=f"{kind}Control",
+                        process_name="chrome.exe", process_id=100)
+    typed = g().review_step(Action("type", text=text), button, page)
+    pressed = g().review_step(Action("key", text="space"), button, page)
+    assert typed.verdict is pressed.verdict is Verdict.APPROVE
+    box = dataclasses.replace(button, name="Notes", control_type="EditControl")
+    assert g().review_step(Action("type", text=text), box, page).verdict is Verdict.ALLOW

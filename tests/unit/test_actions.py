@@ -518,3 +518,15 @@ def test_a_control_character_is_not_a_key_name():
     """chr(22) presses Ctrl+V, but no rule would recognise it."""
     with pytest.raises(ActionError, match="by name"):
         parse_actions([{"action": "key", "text": "\x16"}])
+
+
+@pytest.mark.parametrize("disguised", ["\x03", "ls\x0f", "a\x1b", "\x08", "\x7f", "\x0b", "\uf700"])
+def test_text_with_a_key_hidden_in_it_is_refused(disguised):
+    """A Mac app takes \x03 for Enter, a terminal runs the line at \x0f."""
+    with pytest.raises(ActionError, match="press keys with a key step"):
+        parse_action(0, {"action": "type", "text": disguised})
+
+
+@pytest.mark.parametrize("end", ["\n", "\r", "\r\n", "\x85", "\u2028", "\u2029"])
+def test_every_line_break_is_the_one_the_guardian_knows(end):
+    assert parse_action(0, {"action": "type", "text": f"a{end}b\tc"}).text == "a\nb\tc"
