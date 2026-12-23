@@ -59,6 +59,7 @@ from . import actions as act
 from . import executor as executor_mod
 from . import names, pick, sdk
 from .brain import (
+    CUT_SHORT,
     FINISHED_MSG,
     LOOK_FIRST,
     REMEMBER_HELP,
@@ -1303,6 +1304,10 @@ class ApiBrain(Brain):
             self.surface.set_state(SessionState.DONE, self._finished)
             return {"content": [_text("\n".join(lines) + "\nTask finished. Reply with "
                                       "only the word: done")]}
+        if (note := await self._resume_gate()) == STOPPED:
+            return _stopped(outcome.steps)
+        if note:
+            lines.append(f"{note} {CUT_SHORT}")
         self.surface.set_state(SessionState.THINKING)
         meta = await self._look(quiet_after(steps, self.cfg.settle_quiet_s))
         return self._frame_reply("\n".join(lines), meta, await self._thumbs(meta))

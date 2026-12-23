@@ -102,6 +102,8 @@ TOOL_NAMES = ("screenshot", "act", "zoom", "inspect", "annotate", "wait_for_user
 LOOK_FIRST = ("The task has not ended yet: this was a longer job, so check the new screenshot. If "
               "everything they asked for is really there, say so in one short sentence. If not, "
               "go on.")
+CUT_SHORT = ("They took it during the last step, which may have been cut short: check the new "
+             "screenshot.")
 KEEP_FRAMES = 4  # frames whose full-resolution pixels we keep for zoom
 WAIT_IDLE_S = 2.0  # wait_for_user: this long without input after the user acted = done
 STOPPED = "Stopped by the user."
@@ -463,6 +465,10 @@ class Brain:
             return {"content": [_text("\n".join(lines) + "\nTask finished. Reply with "
                                       "only the word: done")]}
 
+        if (note := await self._resume_gate()) == STOPPED:
+            return _error(stopped_reply)
+        if note:
+            lines.append(f"{note} {CUT_SHORT}")
         self.surface.set_state(SessionState.THINKING)
         meta = await self._look(quiet_after(steps, self.cfg.settle_quiet_s))
         return self._frame_reply("\n".join(lines), meta)

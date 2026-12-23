@@ -276,6 +276,41 @@ async def test_act_interrupted_by_takeover_waits_for_handback(env):
     assert env.watch.armed
 
 
+async def test_a_takeover_in_the_last_step_waits_for_handback_too(env):
+    """All steps ran, so the batch is completed, but the person has the mouse: they need the
+    Resume button, and Claude has to look again."""
+    await env.brain.t_screenshot({})
+    env.executor.on_run = lambda: env.control.takeover("mouse")
+    t = asyncio.ensure_future(
+        env.brain.t_act({"frame": 1, "actions": [{"action": "wait"}]}))
+    await asyncio.sleep(0.05)
+    assert not t.done() and env.surface.states()[-1] is SessionState.PAUSED
+    env.control.resume()
+    res = await asyncio.wait_for(t, 1)
+    assert "COMPLETED" in text_of(res) and "cut short" in text_of(res)
+    assert_frame_reply(res, 2)
+    assert env.watch.armed
+
+
+async def test_stop_after_a_takeover_in_the_last_step(env):
+    await env.brain.t_screenshot({})
+    env.executor.on_run = lambda: env.control.takeover("mouse")
+    t = asyncio.ensure_future(
+        env.brain.t_act({"frame": 1, "actions": [{"action": "wait"}]}))
+    await asyncio.sleep(0.05)
+    env.control.stop()
+    res = await asyncio.wait_for(t, 1)
+    assert res["is_error"] and "Stopped" in text_of(res)
+
+
+async def test_taking_the_mouse_as_the_task_ends_needs_no_resume(env):
+    await env.brain.t_screenshot({})
+    env.executor.on_run = lambda: env.control.takeover("mouse")
+    res = await asyncio.wait_for(env.brain.t_act(
+        {"frame": 1, "actions": [{"action": "wait"}], "done": "Opened it."}), 1)
+    assert "Task finished" in text_of(res)
+
+
 # ------------------------------------------------------------------ frame retention
 
 

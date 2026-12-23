@@ -20,7 +20,7 @@ from tandem import api_brain as ab
 from tandem.api_brain import ApiBrain, scan_act_input, to_tool_result
 from tandem.brain import TOOL_NAMES, Brain
 from tandem.config import MODELS, TIERS, Config, GuardianConfig
-from tandem.contracts import Review, ReviewDecision, Verdict
+from tandem.contracts import Review, ReviewDecision, SessionState, Verdict
 from tandem.control import Control
 from tandem.executor import Executor, ExecutorSettings
 from tandem.guardian import Guardian
@@ -760,6 +760,23 @@ async def test_user_takeover_mid_stream_is_reported_as_interrupted() -> None:
     text = env.requests[1]["messages"][-1]["content"][0]["content"][0]["text"]
     assert text.startswith("INTERRUPTED")
     assert "handed control back" in text
+
+
+async def test_a_takeover_in_the_last_step_shows_resume_until_they_are_done() -> None:
+    env = real_env([])
+    env.driver.on_call = lambda name: env.control.takeover("mouse")
+    env.client.messages.scripts.append(
+        turn(e_tool(0, "t1", "act", ['{"frame": 1, "actions": ["click 10,20"]}'])))
+    env.client.messages.scripts.append(turn(e_text(0, "ok"), stop="end_turn"))
+    task = asyncio.ensure_future(env.brain.run_task("x"))
+    await asyncio.sleep(0.6)
+    assert env.control.paused and len(env.requests) == 1
+    assert env.surface.states()[-1] is SessionState.PAUSED
+    env.driver.on_call = lambda name: None
+    env.control.resume()
+    await asyncio.wait_for(task, 5)
+    text = env.requests[1]["messages"][-1]["content"][0]["content"][0]["text"]
+    assert text.startswith("COMPLETED") and "cut short" in text
 
 
 # ------------------------------------------------------------------ errors
