@@ -35,15 +35,19 @@ def secure_desktop_active() -> bool:
         if session is None or session.get("CGSSessionScreenIsLocked"):
             return True
         front = NSWorkspace.sharedWorkspace().frontmostApplication()
-        if front is not None and front.bundleIdentifier() in (LOGIN_WINDOW, *PROMPTS):
+        bundle = front.bundleIdentifier() if front is not None else None
+        if bundle in PROMPTS:
             return True
-        return _prompt_on_screen()
+        # macOS also names the login window when the app in front has quit and none took its
+        # place. Then it has nothing on the screen, and there is nothing to wait for.
+        return _prompt_on_screen({front.processIdentifier()} if bundle == LOGIN_WINDOW else set())
 
 
-def _prompt_on_screen() -> bool:
+def _prompt_on_screen(prompts: set[int]) -> bool:
     """A prompt's window may be up without its program being the one in front."""
-    prompts = {app.processIdentifier() for bundle in PROMPTS
-               for app in NSRunningApplication.runningApplicationsWithBundleIdentifier_(bundle)}
+    prompts = prompts | {
+        app.processIdentifier() for bundle in PROMPTS
+        for app in NSRunningApplication.runningApplicationsWithBundleIdentifier_(bundle)}
     windows = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, kCGNullWindowID)
     return any(w.get(kCGWindowAlpha, 1) > 0
                and (w.get(kCGWindowOwnerPID) in prompts

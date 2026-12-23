@@ -738,7 +738,7 @@ def prompts(monkeypatch):
     mac = SimpleNamespace(session={"kCGSSessionOnConsoleKey": 1}, front="com.apple.finder",
                           agents={}, windows=[])
     workspace = SimpleNamespace(frontmostApplication=lambda: mac.front and SimpleNamespace(
-        bundleIdentifier=lambda: mac.front))
+        bundleIdentifier=lambda: mac.front, processIdentifier=lambda: 7))
     running = SimpleNamespace(runningApplicationsWithBundleIdentifier_=lambda b: [
         SimpleNamespace(processIdentifier=lambda pid=pid: pid) for pid in mac.agents.get(b, [])])
     mac.integrity = load(
@@ -764,7 +764,9 @@ def test_an_ordinary_desktop_is_no_security_prompt(prompts):
 @pytest.mark.parametrize("change", [
     {"session": None},
     {"session": {"CGSSessionScreenIsLocked": 1}},
-    {"front": "com.apple.loginwindow"},
+    {"front": "com.apple.loginwindow", "windows": [{"name": "Anmeldung", "pid": 7}]},
+    {"front": "com.apple.loginwindow", "session": {"CGSSessionScreenIsLocked": 1}},
+    {"front": "com.apple.loginwindow", "windows": [{"name": "SecurityAgent", "pid": 9}]},
     {"front": "com.apple.SecurityAgent"},
     {"windows": [{"name": "SecurityAgent", "pid": 9, "alpha": 1.0}]},
     {"windows": [{"name": "coreautha", "pid": 9}]},
@@ -774,6 +776,14 @@ def test_locked_or_asking_for_a_password(prompts, change):
     for name, value in change.items():
         setattr(prompts, name, value)
     assert prompts.integrity.secure_desktop_active() is True
+
+
+def test_an_app_that_quit_leaves_no_prompt_behind(prompts):
+    """With no app to take its place, macOS says the login window is in front."""
+    prompts.front = "com.apple.loginwindow"
+    prompts.windows = [{"name": "Finder", "pid": 3, "alpha": 1.0},
+                       {"name": "loginwindow", "pid": 7, "alpha": 0.0}]
+    assert prompts.integrity.secure_desktop_active() is False
 
 
 def test_an_invisible_prompt_window_does_not_count(prompts):
