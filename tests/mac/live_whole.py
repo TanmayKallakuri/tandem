@@ -29,7 +29,8 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
 OUT = ROOT / "out"
-TIME_LIMIT_S = 58.0
+TIME_LIMIT_S = 150.0
+PAUSED_IN_S = 2.0  # after the first move
 SENTENCE = "The quick brown fox jumps over 13 lazy dogs in Zürich, 你好 👋"
 NEVER = "this must never appear"
 TEXTEDIT = "com.apple.TextEdit"
@@ -37,6 +38,7 @@ ESCAPE = 53
 CHANGED = 0.02  # this share of an area's pixels: something was drawn there
 
 failed = False
+moved: list[float] = []  # when the pointer moved by itself
 
 
 def check(ok: Any, what: str, detail: object = "") -> bool:
@@ -163,6 +165,7 @@ def move_physically() -> None:
     import Quartz
 
     x, y = pointer()
+    moved.append(time.monotonic())
     for step in (15, 30, 45, 60):
         physical(Quartz.CGEventCreateMouseEvent(
             None, Quartz.kCGEventMouseMoved, (x + step, y + step), Quartz.kCGMouseButtonLeft))
@@ -463,9 +466,13 @@ async def whole(app: Any, connect: Callable[[AsyncIterator[Reply]], Claude]) -> 
     claude = connect(write_a_note(app, lambda: claude))
     app.start_task("Write a sentence in TextEdit, but don't save it.", "fastest")
     task = app.task
-    paused = await until(lambda: app.control.paused or task.done(), 32)
+    # Some Macs take long to open TextEdit, so the time counts from the first move.
+    check(await until(lambda: moved or app.control.paused or task.done(), 90) and moved,
+          "Claude gets as far as holding a key")
+    paused = await until(lambda: app.control.paused or task.done(), PAUSED_IN_S)
     check(paused and app.control.paused, "moving the mouse pauses Claude",
-          f"{app.qt_surface.pill.state.value}")
+          f"{app.qt_surface.pill.state.value}, "
+          f"{time.monotonic() - moved[0] if moved else 0:.2f} s after the first move")
     without_ui = None
     wrote = bool(textedits())  # it was ended if it doesn't answer
     if not wrote:

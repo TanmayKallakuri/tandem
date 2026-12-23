@@ -294,7 +294,15 @@ def main() -> int:
         watch.disarm()
         hand.hotkey()
         hears(["hotkey"], "the hotkey")
-        check(sharing.says("heard", 1), f"the other app still hears it too: {sharing.said}")
+        # On macOS 15 the other app may get it only together with the next key: late, not lost.
+        if not sharing.says("heard", 1):
+            hand.hotkey()
+            hears(["hotkey"], "the hotkey again")
+            pump(1, lambda: sharing.said.count("heard") == 2)
+            check(sharing.said.count("heard") == 2,
+                  f"the other app hears both, late: {sharing.said}")
+        else:
+            check(True, f"the other app still hears it too: {sharing.said}")
         sharing.close()
 
         # tandem's own hands

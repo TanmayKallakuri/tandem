@@ -732,6 +732,8 @@ def test_a_browser_gets_a_moment_to_describe_its_page(mac, make, monkeypatch):
     mail(mac, page, buy, path="/Applications/Google Chrome.app")
     mac.hits = [page, page, page, page, buy]
     insp = make()
+    monkeypatch.setattr(insp.module, "WEB_WAIT_S", 10.0)  # a slow Mac may take long over it
+    monkeypatch.setattr(insp.module, "WAKE_S", 10.0)
     monkeypatch.setattr(insp.module, "web_engine", lambda path: "chromium")
     assert insp.target_at((300, 300)).name == "Buy tickets"
 

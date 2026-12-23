@@ -50,6 +50,7 @@ def make_app(*, running=False) -> App:
     app.watchdog = SimpleNamespace(set_session_active=lambda on: None, arm=lambda: None,
                                    disarm=lambda: None)
     app.screen = SimpleNamespace(select_monitor=lambda m: None)
+    app.real_driver = SimpleNamespace(release_all=lambda: None, taken_over=lambda: None)
     app.event_log = lambda e: None
     app.voice = None
     app.fast_lane = None
@@ -328,7 +329,6 @@ def test_voice_vocabulary_is_capped_and_ends_with_the_lead(monkeypatch):
 def local_app(*, on_run):
     """An idle app whose fast lane drives the real _run_local_actions."""
     app = make_app()
-    app.real_driver = SimpleNamespace(release_all=lambda: None)
     app.qt_reviewer = SimpleNamespace(pending=False, cancel_pending=lambda: None,
                                       drop_countdown=lambda: None)
     app.screen = SimpleNamespace(select_monitor=lambda m: None,
@@ -406,7 +406,6 @@ async def test_shutdown_waits_for_the_task_before_closing_the_brain():
     app.brain = SimpleNamespace(stop=stop, close=close)
     app.watchdog = SimpleNamespace(stop=lambda: None)
     app.inspector = SimpleNamespace(close=lambda: None)
-    app.real_driver = SimpleNamespace(release_all=lambda: None)
     app.surface.close = lambda: None
     await app.shutdown()
     assert order == ["task done", "brain closed"]
@@ -432,7 +431,6 @@ def test_prompt_echo_keeps_real_requests_against_the_real_prompt(monkeypatch):
 async def test_request_around_a_stop(stop_first):
     """After a Stop, a new request waits for the dead task; one said before it is dropped."""
     app = make_app(running=True)
-    app.real_driver = SimpleNamespace(release_all=lambda: None)
     started, steered = [], []
     done = [False]
     app.task = SimpleNamespace(done=lambda: done[0])
@@ -526,7 +524,6 @@ def test_freeze_watch_ignores_suspend_and_uac_and_reports_once():
 def talking_app(*, running):
     """An app that can be spoken to, whose requests end in ``started``."""
     app = make_app(running=running)
-    app.real_driver = SimpleNamespace(release_all=lambda: None)
     app.qt_reviewer = SimpleNamespace(pending=False, drop_countdown=lambda: None)
     app.loop = SimpleNamespace(create_task=asyncio.ensure_future)
     app.started = []
