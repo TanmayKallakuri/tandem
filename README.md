@@ -302,8 +302,10 @@ file directly or choose **Open preferences file** in the menu.
 - It is **not signed with an Apple developer account**, hence **Open Anyway** above.
 - **After an update you may have to allow the permissions again.** If a switch in System
   Settings is on but tandem says it isn't, remove tandem from that list and add it back.
-- The download is for Apple silicon only, and **has not yet been run on an Apple silicon
-  Mac**: it was tried on Intel Macs.
+- The download is for Apple silicon only.
+- **Logging in with a real account has not been tried on a Mac yet.** If it doesn't work there,
+  an API key does the same job, and [an issue](https://github.com/TanmayKallakuri/tandem/issues)
+  helps us fix it.
 
 ## Troubleshooting
 
