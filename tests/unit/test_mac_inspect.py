@@ -689,6 +689,8 @@ def test_an_app_that_quit_leaves_no_login_window_in_front(mac, make):
     assert insp.foreground().process_name == "mail"
     mac.window(701, 70, box=(0, 0, 1440, 900), layer=2000)  # the screen is locked
     assert insp.foreground().process_name == "loginwindow"
+    mac.windows[-1]["alpha"] = 0.0  # or will be in a moment
+    assert insp.foreground().process_name == "loginwindow"
 
 
 def test_nothing_in_front(mac, make):

@@ -763,14 +763,13 @@ def test_an_ordinary_desktop_is_no_security_prompt(prompts):
 
 @pytest.mark.parametrize("change", [
     {"session": None},
-    {"session": {"CGSSessionScreenIsLocked": 1}},
+    {"session": {"kCGSSessionOnConsoleKey": 1, "CGSSessionScreenIsLocked": 1}},
+    {"session": {"kCGSSessionOnConsoleKey": 0}},  # somebody else uses the screen
+    {"session": {}},
     {"front": "com.apple.loginwindow", "windows": [{"name": "Anmeldung", "pid": 7}]},
     {"front": "com.apple.loginwindow", "windows": [{"name": "loginwindow", "pid": 7,
                                                     "alpha": 0.0}]},  # still fading in
     {"front": "com.apple.loginwindow", "windows": None},  # nothing is known
-    {"front": "com.apple.loginwindow", "windows": [{"name": "Finder", "pid": 3}],
-     "session": {"kCGSSessionOnConsoleKey": 0}},  # somebody else uses the screen
-    {"front": "com.apple.loginwindow", "session": {"CGSSessionScreenIsLocked": 1}},
     {"front": "com.apple.loginwindow", "windows": [{"name": "SecurityAgent", "pid": 9}]},
     {"front": "com.apple.SecurityAgent"},
     {"windows": [{"name": "SecurityAgent", "pid": 9, "alpha": 1.0}]},

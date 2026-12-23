@@ -31,18 +31,20 @@ PROMPT_NAMES = frozenset({"SecurityAgent", "coreautha"})
 
 
 def secure_desktop_active() -> bool:
-    """True while the screen is locked, or a security prompt or the login window is up."""
+    """True while the screen is locked or somebody else's, or a security prompt or the login
+    window is up."""
     with objc.autorelease_pool():
         session = CGSessionCopyCurrentDictionary()
         if session is None or session.get("CGSSessionScreenIsLocked"):
+            return True
+        if not session.get("kCGSSessionOnConsoleKey"):  # another user has switched to theirs
             return True
         front = NSWorkspace.sharedWorkspace().frontmostApplication()
         bundle = front.bundleIdentifier() if front is not None else None
         if bundle in PROMPTS:
             return True
         windows = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, kCGNullWindowID)
-        if bundle == LOGIN_WINDOW and not (
-                session.get("kCGSSessionOnConsoleKey") and _nothing_of(front, windows)):
+        if bundle == LOGIN_WINDOW and not _nothing_of(front, windows):
             return True
         return _prompt_on_screen(windows)
 
