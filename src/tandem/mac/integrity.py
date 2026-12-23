@@ -16,6 +16,7 @@ from Quartz import (
     CGWindowListCopyWindowInfo,
     kCGNullWindowID,
     kCGWindowAlpha,
+    kCGWindowLayer,
     kCGWindowListOptionOnScreenOnly,
     kCGWindowOwnerName,
     kCGWindowOwnerPID,
@@ -25,6 +26,9 @@ RID_MEDIUM = 0x2000
 RID_HIGH = 0x3000
 
 LOGIN_WINDOW = "com.apple.loginwindow"
+# Whether to shut down, restart or log out is asked this high up (kCGScreenSaverWindowLevel), and
+# the lock screen is higher still.
+ASKED_AT = 1000
 # What asks for a password, and what asks for Touch ID.
 PROMPTS = ("com.apple.SecurityAgent", "com.apple.LocalAuthentication.UIAgent")
 PROMPT_NAMES = frozenset({"SecurityAgent", "coreautha"})
@@ -57,11 +61,17 @@ def _nothing_of(login_window: Any, windows: Any) -> bool:
 
 
 def _prompt_on_screen(windows: Any) -> bool:
-    """A prompt's window may be up without its program being the one in front."""
+    """A prompt's window may be up without its program being the one in front. macOS 15 asks
+    whether to shut down like that: Return would do it, whatever app is said to be in front."""
+    login = {app.processIdentifier() for app in
+             NSRunningApplication.runningApplicationsWithBundleIdentifier_(LOGIN_WINDOW)}
     prompts = {app.processIdentifier() for bundle in PROMPTS
                for app in NSRunningApplication.runningApplicationsWithBundleIdentifier_(bundle)}
     return any(w.get(kCGWindowAlpha, 1) > 0
                and (w.get(kCGWindowOwnerPID) in prompts
+                    or (w.get(kCGWindowLayer, 0) >= ASKED_AT
+                        and (w.get(kCGWindowOwnerPID) in login
+                             or w.get(kCGWindowOwnerName) == "loginwindow"))
                     or w.get(kCGWindowOwnerName) in PROMPT_NAMES)
                for w in windows or ())
 

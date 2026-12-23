@@ -693,6 +693,17 @@ def test_an_app_that_quit_leaves_no_login_window_in_front(mac, make):
     assert insp.foreground().process_name == "loginwindow"
 
 
+def test_the_question_whether_to_shut_down_is_in_front(mac, make):
+    """On macOS 15 the app that was in front is still said to be there."""
+    finder = mail(mac, path="/System/Library/CoreServices/Finder.app")
+    finder.attributes["AXFrontmost"] = True
+    App(mac, 70, "/System/Library/CoreServices/loginwindow.app")
+    mac.window(701, 70, box=(417, 225, 590, 398), layer=1000)
+    insp = make()
+    assert insp.foreground().process_name == "loginwindow"
+    assert insp.foreground_hwnd() == 701
+
+
 def test_nothing_in_front(mac, make):
     insp = make()
     assert insp.foreground() == TargetInfo()

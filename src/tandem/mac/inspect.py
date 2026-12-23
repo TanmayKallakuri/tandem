@@ -105,6 +105,8 @@ _VAGUE = frozenset({"WindowControl", "PaneControl", "GroupControl", "DocumentCon
                     "CustomControl"})
 # These take the keyboard without becoming the frontmost app.
 _PANELS = frozenset({"spotlight", "securityagent", "coreautha"})
+# And the login window with a question so high up: whether to shut down (see integrity.py).
+_ASKED_AT = 1000
 # So do these, but they also have windows that just stay open: "Raycast Notes".
 _LAUNCHERS = ("alfred", "raycast", "launchbar", "quicksilver")
 # And these, which ask macOS' own questions: "... is an app downloaded from the internet".
@@ -584,6 +586,8 @@ class AxInspector:
                 continue
             name = process_name_for(w.pid)
             if w.layer > 0 and name in _PANELS:
+                return w.pid
+            if w.layer >= _ASKED_AT and name == "loginwindow":
                 return w.pid
             if (name in _ASKING or (w.layer > 0 and name.startswith(_LAUNCHERS))) and (
                     self._has_focus(w.pid)):

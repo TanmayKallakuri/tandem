@@ -748,8 +748,8 @@ def prompts(monkeypatch):
         Quartz=SimpleNamespace(
             CGSessionCopyCurrentDictionary=lambda: mac.session,
             CGWindowListCopyWindowInfo=lambda _which, _window: mac.windows, kCGNullWindowID=0,
-            kCGWindowAlpha="alpha", kCGWindowListOptionOnScreenOnly=1, kCGWindowOwnerName="name",
-            kCGWindowOwnerPID="pid"))
+            kCGWindowAlpha="alpha", kCGWindowLayer="layer", kCGWindowListOptionOnScreenOnly=1,
+            kCGWindowOwnerName="name", kCGWindowOwnerPID="pid"))
     return mac
 
 
@@ -771,6 +771,10 @@ def test_an_ordinary_desktop_is_no_security_prompt(prompts):
                                                     "alpha": 0.0}]},  # still fading in
     {"front": "com.apple.loginwindow", "windows": None},  # nothing is known
     {"front": "com.apple.loginwindow", "windows": [{"name": "SecurityAgent", "pid": 9}]},
+    # whether to shut down, with the app that was in front still said to be there (macOS 15)
+    {"windows": [{"name": "loginwindow", "pid": 7, "layer": 1000}]},
+    {"windows": [{"name": "Anmeldung", "pid": 7, "layer": 1000}],
+     "agents": {"com.apple.loginwindow": [7]}},
     {"front": "com.apple.SecurityAgent"},
     {"windows": [{"name": "SecurityAgent", "pid": 9, "alpha": 1.0}]},
     {"windows": [{"name": "coreautha", "pid": 9}]},
