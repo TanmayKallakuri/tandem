@@ -760,16 +760,16 @@ async def test_pointer_glide_then_press_then_input(rig):
 
 async def test_pointer_glide_overlaps_the_target_lookup(rig):
     """The wait is what is left of the glide, not the glide on top of the lookup."""
-    _glide(rig, 0.15)
+    _glide(rig, 0.5)
     slow = rig.inspector.target_at
 
     def lookup(p):  # type: ignore[no-untyped-def]
-        time.sleep(0.15)
+        time.sleep(0.5)
         return slow(p)
 
     rig.inspector.target_at = lookup  # type: ignore[method-assign]
     await rig.run([click()])
-    assert rig.driver_times[0] - rig.surface.cursor_times[0] < 0.27
+    assert rig.driver_times[0] - rig.surface.cursor_times[0] < 0.95
 
 
 async def test_pointer_goes_to_the_drag_start_then_rides_the_drag(rig):

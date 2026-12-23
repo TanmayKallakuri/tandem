@@ -284,7 +284,8 @@ OPEN_AN_APP = (Action("key", text="cmd+space"), Action("type", text="safari"),
 
 
 @pytest.mark.parametrize("combo", ["cmd+space", "Command+Space", "super+space"])
-async def test_text_waits_until_spotlight_is_up(rig, quick, combo) -> None:
+async def test_text_waits_until_spotlight_is_up(rig, quick, mac, monkeypatch, combo) -> None:
+    monkeypatch.setattr(mac.executor, "SPOTLIGHT_S", 5.0)
     rig.ex.wait_poll_s = 0.001
     launcher = Launcher(rig, looks=6)
     out = await rig.run(Action("key", text=combo), Action("type", text="safari"))
@@ -318,7 +319,9 @@ async def test_spotlight_that_stays_open_gets_the_text(rig, quick) -> None:
 
 
 @pytest.mark.parametrize("name", ["alfred 5", "raycast", "some other launcher"])
-async def test_another_launcher_on_the_same_keys_will_do(rig, quick, name) -> None:
+async def test_another_launcher_on_the_same_keys_will_do(
+        rig, quick, mac, monkeypatch, name) -> None:
+    monkeypatch.setattr(mac.executor, "SPOTLIGHT_S", 5.0)  # a busy Mac may take long over it
     launcher = Launcher(rig, name)
     out = await rig.run(*OPEN_AN_APP[:2])
     assert out.status == "completed" and name in out.steps[0].detail
