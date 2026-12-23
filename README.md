@@ -297,8 +297,9 @@ file directly or choose **Open preferences file** in the menu.
 
 ## On a Mac: what to know
 
-- The Mac version is **new and has been tried on few Macs**. Expect rough edges, and stay at
-  the screen.
+- The Mac version is **new and has been tried on few Macs**, with macOS 15 and 26. It is made
+  for macOS 14.4 and newer, but **nobody has tried it on macOS 14 yet**. Expect rough edges, and
+  stay at the screen.
 - It is **not signed with an Apple developer account**, hence **Open Anyway** above.
 - **After an update you may have to allow the permissions again.** If a switch in System
   Settings is on but tandem says it isn't, remove tandem from that list and add it back.
