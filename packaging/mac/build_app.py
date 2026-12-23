@@ -16,8 +16,10 @@ store-credentials` made in TANDEM_NOTARY_PROFILE.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import getpass
 import json
+import marshal
 import os
 import platform
 import plistlib
@@ -41,7 +43,7 @@ WINDOWS = REPO / "packaging" / "windows"
 sys.path[:0] = [str(HERE), str(WINDOWS)]
 import app_contents as contents  # noqa: E402
 import make_icon  # noqa: E402
-from build_msi import TEXTS_FOR, sha256  # noqa: E402
+from build_msi import TEXTS_FOR, readable, sha256  # noqa: E402
 from build_package import PRIVATE_WORDS, git, private_words  # noqa: E402
 
 DIST = REPO / "dist"
@@ -358,6 +360,14 @@ def is_ours(name: str) -> bool:
         r"(tandem|tandem_start|app_contents|av_stub)(\.|$)", name) is not None
 
 
+def texts_of(body: bytes) -> bytes:
+    """The readable part, if this is compiled Python."""
+    if body[:1] in (b"c", b"\xe3"):  # how marshal begins one
+        with contextlib.suppress(ValueError, EOFError, TypeError):
+            return readable(marshal.loads(body)).encode("utf-8", "replace")
+    return body
+
+
 def scan(files: Iterable[tuple[str, bytes]], words: dict[str, str], work: Path,
          ci: bool) -> list[str]:
     """What must not be published. Other people's files come unchanged from PyPI and may name
@@ -377,7 +387,10 @@ def scan(files: Iterable[tuple[str, bytes]], words: dict[str, str], work: Path,
     for name, body in files:
         body = body.replace(contents.PUBLISHER.encode(), b"")
         for label, pattern in compiled.items():
-            if (label in builder or is_ours(name)) and pattern.search(name.encode() + b"\n" + body):
+            if label not in builder and not is_ours(name):
+                continue
+            looked = texts_of(body) if label == "email address" else body
+            if pattern.search(name.encode() + b"\n" + looked):
                 found.append(f"{name}: {label}")
     return found
 

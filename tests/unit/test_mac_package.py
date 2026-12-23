@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import importlib
+import marshal
 import plistlib
 import re
 import sys
@@ -244,6 +245,21 @@ def test_traces_of_the_builder_are_found(packaging: Any, tmp_path: Path) -> None
     assert found("numpy.core", str(tmp_path).encode()) == ["numpy.core: build folder"]
     assert found("numpy.core", str(Path.home()).encode(), ci=False)
     assert found("tandemonium.x", b"me@example.org") == []
+
+
+def test_compiled_python_is_searched_for_addresses_in_its_texts_only(
+        packaging: Any, tmp_path: Path) -> None:
+    build = packaging("build_app")
+
+    def found(source: str) -> list[str]:
+        body = marshal.dumps(compile(source, "tandem/x.py", "exec"))
+        return build.scan([("tandem.x", body)], {}, tmp_path, True)
+
+    assert found("def f(a, b='me@example.org'): pass") == ["tandem.x: email address"]
+    assert found("class A:\n def f(s):\n  return ('hush', {'x': b'me@example.org'})")
+    # The instructions of this one look like S-r@S.rAS.
+    plain = (REPO / "src" / "tandem" / "inputs.py").read_text("utf-8")
+    assert found(plain) == []
 
 
 @pytest.fixture

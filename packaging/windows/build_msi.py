@@ -15,6 +15,7 @@ import getpass
 import hashlib
 import io
 import json
+import marshal
 import os
 import re
 import shutil
@@ -27,6 +28,7 @@ import tomllib
 import urllib.request
 import zipfile
 from pathlib import Path
+from typing import Any
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -322,6 +324,16 @@ def unpack(msi: Path, to: Path) -> Path:
     return found[0].parent
 
 
+def readable(code: Any) -> str:
+    """Every name and text in compiled Python. The instructions between them look like an email
+    address now and then."""
+    if hasattr(code, "co_consts"):
+        return readable((code.co_filename, code.co_names, code.co_varnames, code.co_consts))
+    if isinstance(code, tuple | frozenset):
+        return "\n".join(map(readable, code))
+    return code.decode("utf-8", "replace") if isinstance(code, bytes) else str(code)
+
+
 def scan(app: Path, msi: Path, work: Path, words: dict[str, str], ci: bool) -> list[str]:
     """What must not be published, looked for in every file, the .pyc files and the .msi itself.
 
@@ -365,7 +377,10 @@ def scan(app: Path, msi: Path, work: Path, words: dict[str, str], ci: bool) -> l
                 continue
             if path == msi and label == "email address":
                 continue  # compressed bytes look like one now and then
-            if any(pattern.search(t) for t in texts):
+            looked = texts
+            if label == "email address" and name in own and name.endswith(".pyc"):
+                looked = [name, readable(marshal.loads(body[16:]))]
+            if any(pattern.search(t) for t in looked):
                 found.append(f"{name}: {label}")
     return found
 
